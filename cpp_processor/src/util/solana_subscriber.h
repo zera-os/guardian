@@ -16,6 +16,8 @@ struct LockEvent {
     std::string zera_contract_id;
     std::string solana_sender;
     bool is_wrapped = false;
+    bool is_register = false;
+    
     
     // Check if event is valid (not empty)
     explicit operator bool() const {

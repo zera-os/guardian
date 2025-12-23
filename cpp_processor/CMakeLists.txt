@@ -23,6 +23,7 @@ add_executable(cpp_processor
   src/events/zera_events.cpp
   src/events/solana_events.cpp
   src/events/gov_events.cpp
+  src/events/check_account.cpp
 
   #payload
   src/payload/payload.cpp
@@ -122,5 +123,3 @@ target_link_libraries(cpp_processor
   nlohmann_json::nlohmann_json
   CURL::libcurl
 )
-
-

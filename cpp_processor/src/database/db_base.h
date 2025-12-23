@@ -36,7 +36,11 @@ private:
     static rocksdb::Options options;
     static std::mutex db_mutex;
 };
-
+class db_token_prices_tag
+{
+public:
+    static const char *const DB_NAME;
+};
 class db_contracts_tag
 {
 public:
@@ -64,7 +68,8 @@ void close_dbs();
 void reset_dbs();
 
 // Type aliases for each database
-using db_contracts = db_base<db_contracts_tag>;                   // store ALL Created Contracts
-using db_payloads = db_base<db_payloads_tag>;                   // store ALL Created Payloads
+using db_contracts = db_base<db_contracts_tag>;                // store ALL Created Contracts
+using db_payloads = db_base<db_payloads_tag>;                  // store ALL Created Payloads
 using db_guardians = db_base<guardians_tag>;                   // store ALL Guardian Keys
 using db_guardians_payloads = db_base<guardians_payloads_tag>; // store ALL Guardian Payloads
+using db_token_prices = db_base<db_token_prices_tag>;          // store token prices

@@ -1,4 +1,5 @@
 #include "encoding.h"
+#include <iostream>
 
 std::string to_hex(const std::vector<unsigned char> &data)
 {
@@ -16,9 +17,17 @@ std::string to_hex(const std::vector<unsigned char> &data)
 std::vector<uint8_t> hex_to_bytes(const std::string &data)
 {
     std::vector<uint8_t> bytes;
-    for(int i = 0; i < data.size(); i += 2)
+    for (size_t i = 0; i + 1 < data.size(); i += 2)
     {
-        bytes.push_back(std::stoi(data.substr(i, 2), nullptr, 16));
+        try
+        {
+            bytes.push_back(static_cast<uint8_t>(std::stoi(data.substr(i, 2), nullptr, 16)));
+        }
+        catch (const std::exception &e)
+        {
+            std::cerr << "hex_to_bytes error at position " << i << ": " << e.what() << std::endl;
+            throw;
+        }
     }
     return bytes;
 }

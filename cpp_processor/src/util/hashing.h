@@ -278,7 +278,7 @@ namespace Hashing
 
     static std::vector<uint8_t> build_update_guardian_keys_hash(const std::vector<std::string> &guardian_keys_vector, const uint8_t threshold, const std::string& txn_hash, const uint64_t timestamp)
     {
-        constexpr const char* kDomain = SOLANA_BRIDGE_GOV;
+        const std::string& kDomain = SOLANA_BRIDGE_GOV;
         const uint8_t version = 1;
 
         const uint64_t ts_be = timestamp;
@@ -313,9 +313,9 @@ namespace Hashing
         uint8_t action = 0; // gov action update guardian keys
 
         std::vector<uint8_t> preimage;
-        preimage.reserve(1 + strlen(kDomain) + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
+        preimage.reserve(1 + kDomain.size() + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
         preimage.push_back(version);
-        preimage.insert(preimage.end(), kDomain, kDomain + strlen(kDomain));  
+        preimage.insert(preimage.end(), kDomain.begin(), kDomain.end());  
         preimage.push_back(action);
         append_u64_be(preimage, ts_be);
         append_u64_be(preimage, expiry_be);
@@ -330,7 +330,7 @@ namespace Hashing
 
     static std::vector<uint8_t> build_upgrade_token_bridge_hash(const std::string& buffer_address, const std::string& spill_address, const std::string& txn_hash, const uint64_t timestamp, const bool token_bridge)
     {
-        constexpr const char* kDomain = SOLANA_BRIDGE_GOV;
+        const std::string& kDomain = SOLANA_BRIDGE_GOV;
         const uint8_t version = 1;
 
         const uint64_t ts_be = timestamp;
@@ -362,9 +362,9 @@ namespace Hashing
 
 
         std::vector<uint8_t> preimage;
-        preimage.reserve(1 + strlen(kDomain) + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
+        preimage.reserve(1 + kDomain.size() + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
         preimage.push_back(version);
-        preimage.insert(preimage.end(), kDomain, kDomain + strlen(kDomain));  
+        preimage.insert(preimage.end(), kDomain.begin(), kDomain.end());  
         preimage.push_back(action);
         append_u64_be(preimage, ts_be);
         append_u64_be(preimage, expiry_be);
@@ -382,7 +382,7 @@ namespace Hashing
         const std::string& tx_id_hex,
         const uint64_t timestamp
     ) {
-        constexpr const char* kDomain = SOLANA_BRIDGE_GOV;
+        const std::string& kDomain = SOLANA_BRIDGE_GOV;
         const uint8_t version = 1;
 
         const uint64_t ts_be = timestamp;
@@ -425,9 +425,9 @@ namespace Hashing
 
         //print all in order
         std::vector<uint8_t> preimage;
-        preimage.reserve(1 + strlen(kDomain) + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
+        preimage.reserve(1 + kDomain.size() + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
         preimage.push_back(version);
-        preimage.insert(preimage.end(), kDomain, kDomain + strlen(kDomain));  
+        preimage.insert(preimage.end(), kDomain.begin(), kDomain.end());  
         preimage.push_back(action);
         append_u64_be(preimage, ts_be);
         append_u64_be(preimage, expiry_be);
@@ -445,9 +445,11 @@ namespace Hashing
         const std::string& contract_id,
         const std::string& tx_id_hex,
         const uint64_t timestamp,
-        const uint64_t usd_amount
+        const uint64_t usd_price_nano,
+        const uint64_t liquidity_usd_nano,
+        const uint8_t tier
     ) {
-        constexpr const char* kDomain = SOLANA_BRIDGE_TOKEN;
+        const std::string& kDomain = SOLANA_BRIDGE_TOKEN;
         const uint8_t version = 1;
         const uint8_t action = 3; // mint wrapped SOL
 
@@ -473,9 +475,9 @@ namespace Hashing
             return {};
         }
 
-        // Payload = amount (u64 BE) + recipient (32) + contract_id (u16 len + bytes) + decimals (u8) + name (u8 len + bytes) + symbol (u8 len + bytes) + uri (u16 len + bytes)
+        // Payload = amount (8) + recipient (32) + contract_id_len (2) + contract_id (var) + price (8) + liquidity (8) + tier (1)
         std::vector<uint8_t> payload;
-        payload.reserve(8 + 32 + 2 + contract_id_bytes.size());
+        payload.reserve(8 + 32 + 2 + contract_id_bytes.size() + 8 + 8 + 1);
         
         append_u64_be(payload, amt);
         payload.insert(payload.end(), recipient.begin(), recipient.end());
@@ -484,12 +486,14 @@ namespace Hashing
         payload.push_back((contract_id_len >> 8) & 0xFF);
         payload.push_back(contract_id_len & 0xFF);
         payload.insert(payload.end(), contract_id_bytes.begin(), contract_id_bytes.end());
-        append_u64_be(payload, usd_amount);
+        append_u64_be(payload, usd_price_nano);
+        append_u64_be(payload, liquidity_usd_nano);
+        payload.push_back(tier);
 
         std::vector<uint8_t> preimage;
-        preimage.reserve(1 + strlen(kDomain) + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
+        preimage.reserve(1 + kDomain.size() + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
         preimage.push_back(version);
-        preimage.insert(preimage.end(), kDomain, kDomain + strlen(kDomain)); 
+        preimage.insert(preimage.end(), kDomain.begin(), kDomain.end()); 
         preimage.push_back(action);
         append_u64_be(preimage, ts_be);
         append_u64_be(preimage, expiry_be);
@@ -511,9 +515,11 @@ namespace Hashing
         const std::string& uri,
         const std::string& tx_id_hex,
         const uint64_t timestamp,
-        const uint64_t usd_amount
+        const uint64_t usd_price_nano,
+        const uint64_t liquidity_usd_nano,
+        const uint8_t tier
     ) {
-        constexpr const char* kDomain = SOLANA_BRIDGE_TOKEN;
+        const std::string& kDomain = SOLANA_BRIDGE_TOKEN;
         const uint8_t version = 1;
         const uint8_t action = 2; // create wrapped SOL
 
@@ -542,11 +548,9 @@ namespace Hashing
             return {};
         }
 
-        //print all in orde
-
-        // Payload = amount (u64 BE) + recipient (32) + contract_id (u16 len + bytes) + decimals (u8) + name (u8 len + bytes) + symbol (u8 len + bytes) + uri (u16 len + bytes)
+        // Payload = amount (8) + recipient (32) + contract_id_len (2) + contract_id (var) + decimals (1) + name_len (1) + name (var) + symbol_len (1) + symbol (var) + uri_len (2) + uri (var) + price (8) + liquidity (8) + tier (1)
         std::vector<uint8_t> payload;
-        payload.reserve(8 + 32 + 2 + contract_id_bytes.size() + 1 + 1 + name_bytes.size() + 1 + symbol_bytes.size() + 2 + uri_bytes.size());
+        payload.reserve(8 + 32 + 2 + contract_id_bytes.size() + 1 + 1 + name_bytes.size() + 1 + symbol_bytes.size() + 2 + uri_bytes.size() + 8 + 8 + 1);
         
         append_u64_be(payload, amt);
         payload.insert(payload.end(), recipient.begin(), recipient.end());
@@ -568,12 +572,15 @@ namespace Hashing
         payload.push_back((uri_len >> 8) & 0xFF);
         payload.push_back(uri_len & 0xFF);
         payload.insert(payload.end(), uri_bytes.begin(), uri_bytes.end());
-        append_u64_be(payload, usd_amount);
+        // price, liquidity, tier
+        append_u64_be(payload, usd_price_nano);
+        append_u64_be(payload, liquidity_usd_nano);
+        payload.push_back(tier);
 
         std::vector<uint8_t> preimage;
-        preimage.reserve(1 + strlen(kDomain) + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
+        preimage.reserve(1 + kDomain.size() + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
         preimage.push_back(version);
-        preimage.insert(preimage.end(), kDomain, kDomain + strlen(kDomain)); 
+        preimage.insert(preimage.end(), kDomain.begin(), kDomain.end()); 
         preimage.push_back(action);
         append_u64_be(preimage, ts_be);
         append_u64_be(preimage, expiry_be);
@@ -594,7 +601,7 @@ namespace Hashing
     ) {
         const uint8_t version = 1;
 
-        constexpr const char* kDomain = SOLANA_BRIDGE_TOKEN;
+        const std::string& kDomain = SOLANA_BRIDGE_TOKEN;
         const uint8_t action = 0; // release SOL
 
         const uint64_t ts_be = timestamp;
@@ -630,9 +637,9 @@ namespace Hashing
 
 
         std::vector<uint8_t> preimage;
-        preimage.reserve(1 + strlen(kDomain) + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
+        preimage.reserve(1 + kDomain.size() + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
         preimage.push_back(version);
-        preimage.insert(preimage.end(), kDomain, kDomain + strlen(kDomain));  
+        preimage.insert(preimage.end(), kDomain.begin(), kDomain.end());  
         preimage.push_back(action);
         append_u64_be(preimage, ts_be);
         append_u64_be(preimage, expiry_be);
@@ -650,10 +657,12 @@ namespace Hashing
         const std::string& tx_id_hex,
         const std::string& mint_b58,
         const uint64_t timestamp,
-        const uint64_t usd_amount
+        const uint64_t usd_price_nano,
+        const uint64_t liquidity_usd_nano,
+        const uint8_t tier
     ) {
         const uint8_t version = 1;
-        constexpr const char* kDomain = SOLANA_BRIDGE_TOKEN;
+        const std::string& kDomain = SOLANA_BRIDGE_TOKEN;
         const uint8_t action = 1; // release SPL
 
         const uint64_t ts_be = timestamp;
@@ -687,19 +696,21 @@ namespace Hashing
         }
 
 
-        // Payload = amount (u64 BE) + recipient (32) + mint (32)
+        // Payload = amount (8) + recipient (32) + mint (32) + price (8) + liquidity (8) + tier (1)
         std::vector<uint8_t> payload;
-        payload.reserve(8 + 32 + 32);
+        payload.reserve(8 + 32 + 32 + 8 + 8 + 1);
         append_u64_be(payload, amt);
         payload.insert(payload.end(), recipient.begin(), recipient.end());
         payload.insert(payload.end(), mint.begin(), mint.end());
-        append_u64_be(payload, usd_amount);
+        append_u64_be(payload, usd_price_nano);
+        append_u64_be(payload, liquidity_usd_nano);
+        payload.push_back(tier);
 
 
         std::vector<uint8_t> preimage;
-        preimage.reserve(1 + strlen(kDomain) + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
+        preimage.reserve(1 + kDomain.size() + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
         preimage.push_back(version);
-        preimage.insert(preimage.end(), kDomain, kDomain + strlen(kDomain)); 
+        preimage.insert(preimage.end(), kDomain.begin(), kDomain.end()); 
         preimage.push_back(action);
         append_u64_be(preimage, ts_be);
         append_u64_be(preimage, expiry_be);
@@ -718,7 +729,7 @@ namespace Hashing
         const uint64_t timestamp
     ) {
         const uint8_t version = 1;
-        constexpr const char* kDomain = SOLANA_BRIDGE_GOV;
+        const std::string& kDomain = SOLANA_BRIDGE_GOV;
         const uint8_t action = 1; // ACTION_UPGRADE_TOKEN_BRIDGE
     
         const uint64_t ts_be = timestamp;
@@ -761,9 +772,9 @@ namespace Hashing
 
         // Build preimage
         std::vector<uint8_t> preimage;
-        preimage.reserve(1 + strlen(kDomain) + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
+        preimage.reserve(1 + kDomain.size() + 1 + 8 + 8 + 32 + 4 + 32 + payload.size()); 
         preimage.push_back(version);
-        preimage.insert(preimage.end(), kDomain, kDomain + strlen(kDomain)); 
+        preimage.insert(preimage.end(), kDomain.begin(), kDomain.end()); 
         preimage.push_back(action);
         append_u64_be(preimage, ts_be);
         append_u64_be(preimage, expiry_be);
@@ -774,5 +785,82 @@ namespace Hashing
     
     
         return sha2_256_hash(preimage);
+    }
+
+    
+
+    static std::vector<uint8_t> build_register_token_hash(
+        const std::string& mint_b58,
+        uint64_t usd_price_nano,
+        uint64_t liquidity_usd_nano,
+        uint8_t tier,
+        const std::string& tx_id_hex,
+        const uint64_t timestamp
+    ) {
+        const uint8_t version = 1;
+        const std::string& kDomain = SOLANA_BRIDGE_TOKEN;
+        const uint8_t action = 4; // ACTION_REGISTER_TOKEN
+
+        const uint64_t ts_be = timestamp;
+        const uint64_t expiry_be = 0;
+        const uint32_t event_index_be = 0;
+
+        std::vector<uint8_t> tx_id = hex_to_bytes(tx_id_hex);
+        std::vector<uint8_t> program_id = base58_decode(ZERA_BRIDGE_TOKEN_V1_PROGRAM_ID);
+        std::vector<uint8_t> mint = base58_decode(mint_b58);
+
+        // Validate sizes
+        if (mint.size() != 32)
+        {
+            std::cout << "Mint not 32 bytes" << std::endl;
+            return {};
+        }
+        // Solana signatures are 64 bytes, but program only uses first 32 bytes
+        if (tx_id.size() != 64)
+        {
+            std::cout << "Txn id not 64 bytes (Solana signature), got " << tx_id.size() << " bytes" << std::endl;
+            return {};
+        }
+        // Truncate to first 32 bytes to match what Solana program expects
+        tx_id.resize(32);
+        std::cout << "  tx_id truncated to 32 bytes" << std::endl;
+        if (program_id.size() != 32)
+        {
+            std::cout << "Program id not 32 bytes" << std::endl;
+            return {};
+        }
+
+        // Payload = mint (32) + price (8) + liquidity (8) + tier (1)
+        std::vector<uint8_t> payload;
+        payload.reserve(32 + 8 + 8 + 1);
+        payload.insert(payload.end(), mint.begin(), mint.end());
+        append_u64_be(payload, usd_price_nano);
+        append_u64_be(payload, liquidity_usd_nano);
+        payload.push_back(tier);
+
+        std::cout << "PAYLOAD (hex): " << to_hex(payload) << std::endl;
+        std::cout << "PAYLOAD size: " << payload.size() << " bytes" << std::endl;
+
+        // Build preimage
+        std::vector<uint8_t> preimage;
+        preimage.reserve(1 + kDomain.size() + 1 + 8 + 8 + 64 + 4 + 32 + payload.size()); 
+        preimage.push_back(version);
+        preimage.insert(preimage.end(), kDomain.begin(), kDomain.end()); 
+        preimage.push_back(action);
+        append_u64_be(preimage, ts_be);
+        append_u64_be(preimage, expiry_be);
+        preimage.insert(preimage.end(), tx_id.begin(), tx_id.end());
+        append_u32_be(preimage, event_index_be);
+        preimage.insert(preimage.end(), program_id.begin(), program_id.end());
+        preimage.insert(preimage.end(), payload.begin(), payload.end());
+
+        std::cout << "PREIMAGE (hex): " << to_hex(preimage) << std::endl;
+        std::cout << "PREIMAGE size: " << preimage.size() << " bytes" << std::endl;
+        
+        auto hash = sha2_256_hash(preimage);
+        std::cout << "FINAL HASH (hex): " << to_hex(hash) << std::endl;
+        std::cout << "======================================================" << std::endl;
+
+        return hash;
     }
 };

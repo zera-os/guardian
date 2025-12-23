@@ -33,17 +33,26 @@ void events::process_solana_events(const std::vector<std::string> &keys, const s
     if (event_type == EventType::MINT_NATIVE_SOLANA_TO_ZERA)
     {
         std::cout << "MINT NATIVE SOLANA TO ZERA LOGGED" << std::endl;
-        mint_native_solana_to_zera(keys, values, slot, tx_signature);
+        mint_native_solana_to_zera(keys, values, tx_signature);
     }
     else if (event_type == EventType::RELEASE_NATIVE_ZERA_TO_ZERA)
     {
         std::cout << "RELEASE NATIVE ZERA TO ZERA LOGGED" << std::endl;
-        release_native_zera_to_zera(keys, values, slot, tx_signature);
+        release_native_zera_to_zera(keys, values, tx_signature);
     }
     else if (event_type == EventType::CREATE_WRAPPED_SOLANA_TO_ZERA)
     {
         std::cout << "CREATE WRAPPED SOLANA TO ZERA LOGGED" << std::endl;
         create_wrapped_solana_to_zera(keys, values, slot, tx_signature);
+    }
+    else if(event_type == EventType::REGISTER_TOKEN)
+    {
+        std::cout << "REGISTER TOKEN LOGGED" << std::endl;
+        register_token_solana(keys, values, tx_signature);
+    }
+    else
+    {
+        std::cout << "Unknown event type: " << values[0] << std::endl;
     }
 }
 void events::create_wrapped_solana_to_zera(const std::vector<std::string> &keys, const std::vector<std::string> &values, const std::string &slot, const std::string &tx_signature)
@@ -138,7 +147,7 @@ void events::create_wrapped_solana_to_zera(const std::vector<std::string> &keys,
 
     payload::process_zera_payload(zera_payload, hash, tx_signature);
 }
-void events::release_native_zera_to_zera(const std::vector<std::string> &keys, const std::vector<std::string> &values, const std::string &slot, const std::string &tx_signature)
+void events::release_native_zera_to_zera(const std::vector<std::string> &keys, const std::vector<std::string> &values, const std::string &tx_signature)
 {
 
     std::string amount;
@@ -171,17 +180,6 @@ void events::release_native_zera_to_zera(const std::vector<std::string> &keys, c
     }
 
     std::string contract_key = ZERA_CONTRACT_KEY;
-    //contract_key += "_" + solana_mint_id;
-
-
-    //std::string contract_id = "$ZRA+0000";
-
-    // TODO maybe store more data about the contract??
-    // TODO: add back in!
-    //  if(!db_contracts::get_single(contract_key, contract_id))
-    //  {
-    //      return;
-    //  }
 
     // release zera contract
     zera_guardian::ZeraReleasePayload zera_release_payload;
@@ -189,7 +187,6 @@ void events::release_native_zera_to_zera(const std::vector<std::string> &keys, c
     zera_release_payload.set_amount(amount);
     zera_release_payload.set_zera_wallet_address(zera_recipient);
     zera_release_payload.set_tx_signature(tx_signature);
-    zera_release_payload.set_zera_contract_id(zera_contract_id);
 
     std::vector<std::string> hash_strings;
     hash_strings.push_back(zera_release_payload.zera_contract_id());
@@ -208,7 +205,7 @@ void events::release_native_zera_to_zera(const std::vector<std::string> &keys, c
     payload::process_zera_payload(zera_payload, hash, tx_signature);
 }
 
-void events::mint_native_solana_to_zera(const std::vector<std::string> &keys, const std::vector<std::string> &values, const std::string &slot, const std::string &tx_signature)
+void events::mint_native_solana_to_zera(const std::vector<std::string> &keys, const std::vector<std::string> &values, const std::string &tx_signature)
 {
     std::string amount;
     std::string solana_mint_id;
@@ -262,4 +259,77 @@ void events::mint_native_solana_to_zera(const std::vector<std::string> &keys, co
     zera_payload.mutable_mint_payload()->CopyFrom(mint_payload);
 
     payload::process_zera_payload(zera_payload, hash, tx_signature);
+}
+
+void events::register_token_solana(const std::vector<std::string> &keys, const std::vector<std::string> &values,  const std::string& tx_signature)
+{
+    // Implementation for registering a token goes here
+    std::string solana_mint_id;
+
+    for (size_t i = 0; i < keys.size(); i++)
+    {
+        auto key = sanitize_string(keys[i]);
+        auto value = sanitize_string(values[i]);
+        std::cout << key << ": " << value << std::endl;
+
+        if (key == "solana_mint_id")
+        {
+            solana_mint_id = value;
+        }
+    }
+
+    if (solana_mint_id.empty())
+    {
+        std::cout << "No solana mint id found in event data" << std::endl;
+        return;
+    }
+
+    zera_guardian::SolanaRegisterPayload register_payload;
+    zera_guardian::PriceData price_data;
+    uint8_t tier = 0;
+    if(!metadata::get_usd_price_from_jupiter(solana_mint_id, price_data))
+    {
+        register_payload.set_price_usd(0);
+        register_payload.set_liquidity_usd(0);
+        register_payload.set_tier(2);
+        tier = 2;
+        return;
+    }
+    else
+    {
+        register_payload.set_price_usd(price_data.usd_price());
+        register_payload.set_liquidity_usd(price_data.liquidity());
+        
+        if(price_data.liquidity() < minimum_liquidity)
+        {
+            register_payload.set_tier(0);
+            tier = 0;
+        }
+        else 
+        {
+            register_payload.set_tier(1);
+            tier = 1;
+        }
+    }
+
+    register_payload.set_solana_mint_id(solana_mint_id);
+
+    // Convert Base58 Solana signature to hex for hash building
+    auto tx_signature_bytes = base58_decode(tx_signature);
+    auto tx_signature_hex = to_hex(tx_signature_bytes);
+    register_payload.set_tx_signature(tx_signature_hex);
+
+
+    auto hash = Hashing::build_register_token_hash(solana_mint_id, register_payload.price_usd(), register_payload.liquidity_usd(), tier, tx_signature_hex, price_data.jupiter_timestamp());
+    auto hash_hex = to_hex(hash);
+
+    zera_guardian::SolanaPayload solana_payload;
+
+    solana_payload.set_signed_hash(hash_hex);
+
+    solana_payload.mutable_register_payload()->CopyFrom(register_payload);
+    solana_payload.mutable_timestamp()->set_seconds(price_data.jupiter_timestamp());
+    
+    // Pass price_data for guardian consensus on price
+    payload::process_solana_register_payload(solana_payload, hash, tx_signature_hex, price_data);
 }

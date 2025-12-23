@@ -8,6 +8,7 @@
 #include "guardian_config.h"
 #include "encoding.h"
 #include "payload.h"
+#include "hashing.h"
 #include <algorithm>
 #include <thread>
 #include <mutex>
@@ -334,5 +335,226 @@ void GuardiansClient::AuthenticateGuardian(const zera_guardian::GuardianPayloadR
         {
             std::cerr << "Permanently failed to contact " << retry_guardians.size() << " guardians after retries" << std::endl;
         }
+    }
+}
+
+void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::GuardianPayloadResponse& my_response, const zera_guardian::PriceData& price_data)
+{
+    // Load the guardian payload
+    std::string guardian_payload_string;
+    zera_guardian::GuardianPayload guardian_payload;
+
+    if(!db_guardians_payloads::get_single(my_response.txn_hash(), guardian_payload_string) || 
+       !guardian_payload.ParseFromString(guardian_payload_string))
+    {
+        std::cerr << "Failed to load guardian payload for AuthenticateGuardianWithPrice: " << my_response.txn_hash() << std::endl;
+        return;
+    }
+
+    // Get all guardians to contact
+    std::string all_guardian_auth_string;
+    zera_guardian::AllGuardianAuth all_guardian_auth;
+    if(!db_guardians::get_single(ALL_GUARDIAN_AUTH_KEY, all_guardian_auth_string) ||
+       !all_guardian_auth.ParseFromString(all_guardian_auth_string))
+    {
+        std::cerr << "Failed to load guardian list" << std::endl;
+        return;
+    }
+
+    std::cout << "Starting TWO-PHASE PRICE CONSENSUS for txn: " << my_response.txn_hash() << std::endl;
+    std::cout << "Our price data - block_id: " << price_data.jupiter_block_id() 
+              << ", price: " << price_data.usd_price() 
+              << ", liquidity: " << price_data.liquidity() << std::endl;
+
+    // PHASE 1: Collect all price data (NO SIGNING)
+
+    
+    // Track the consensus price - start with our own price
+    zera_guardian::PriceData consensus_price;
+    consensus_price.CopyFrom(price_data);
+    
+    std::vector<zera_guardian::GuardianAuth> reachable_guardians;
+    
+    for(auto& guardian : all_guardian_auth.guardians())
+    {
+        // Skip ourselves
+        if(guardian.zera_key() == my_response.zera_key())
+        {
+            continue;
+        }
+
+        grpc::ClientContext context;
+        zera_guardian::PriceDataRequest price_request;
+        zera_guardian::PriceDataResponse price_response;
+        
+        price_request.set_mint_address(guardian_payload.solana_payload().register_payload().solana_mint_id());
+        price_request.set_txn_hash(my_response.txn_hash());
+        
+        std::shared_ptr<grpc::Channel> channel = grpc::CreateChannel(
+            guardian.host() + ":" + guardian.port(), 
+            grpc::InsecureChannelCredentials()
+        );
+        std::unique_ptr<zera_guardian::GuardianService::Stub> stub(
+            zera_guardian::GuardianService::NewStub(channel)
+        );
+        
+        grpc::Status status = stub->GetPriceData(&context, price_request, &price_response);
+        if(status.ok())
+        {
+            reachable_guardians.push_back(guardian);
+            
+            if(price_response.has_price() && price_response.has_price_data())
+            {
+                const auto& resp_price = price_response.price_data();
+                // Select price with lowest jupiter_block_id (earliest observation)
+                // If block_ids are equal, use lowest timestamp as tiebreaker
+                if(resp_price.jupiter_block_id() < consensus_price.jupiter_block_id() ||
+                   (resp_price.jupiter_block_id() == consensus_price.jupiter_block_id() && 
+                    resp_price.jupiter_timestamp() < consensus_price.jupiter_timestamp()))
+                {
+                    std::cout << "📊 Found earlier price from " << price_response.zera_key() 
+                              << " (block_id: " << resp_price.jupiter_block_id() << " vs " 
+                              << consensus_price.jupiter_block_id() << ")" << std::endl;
+                    consensus_price.CopyFrom(resp_price);
+                }
+            }
+            else
+            {
+                std::cout << "Guardian " << guardian.zera_key() << " has no cached price yet" << std::endl;
+            }
+        }
+        else
+        {
+            std::cout << "Failed to get price from guardian " << guardian.zera_key() 
+                      << " - Code: " << status.error_code() << std::endl;
+        }
+    }
+
+    std::cout << "PHASE 1 COMPLETE: Consensus price block_id=" << consensus_price.jupiter_block_id() 
+              << ", price=" << consensus_price.usd_price() << std::endl;
+    std::cout << "Reachable guardians: " << reachable_guardians.size() << std::endl;
+
+    // PHASE 2: Sign consensus price and collect signatures
+    
+    // Build the hash with consensus price
+    auto register_payload = guardian_payload.solana_payload().register_payload();
+    
+    // Determine tier based on consensus liquidity
+    int32_t tier = 1;
+    if(consensus_price.liquidity() < minimum_liquidity)
+    {
+        tier = 0;
+    }
+    
+    // tx_signature is already in hex format (converted in solana_events.cpp)
+    auto tx_signature_hex = register_payload.tx_signature();
+    
+    auto consensus_hash = Hashing::build_register_token_hash(
+        register_payload.solana_mint_id(),
+        consensus_price.usd_price(),
+        consensus_price.liquidity(),
+        tier,
+        tx_signature_hex,
+        consensus_price.jupiter_timestamp()
+    );
+    
+    if(consensus_hash.empty())
+    {
+        std::cerr << "❌ Failed to build consensus hash" << std::endl;
+        return;
+    }
+    
+    auto consensus_hash_hex = to_hex(consensus_hash);
+    
+    // Sign the consensus hash
+    auto my_signature = signatures::sign_hash(consensus_hash, GuardianConfig::get_key_pair());
+    std::string my_signature_b58 = base58_encode(my_signature);
+    
+    std::cout << "Consensus hash: " << consensus_hash_hex << std::endl;
+    
+    // Update our stored payload with consensus price
+    zera_guardian::SolanaPayload updated_solana_payload;
+    updated_solana_payload.CopyFrom(guardian_payload.solana_payload());
+    updated_solana_payload.mutable_register_payload()->set_price_usd(consensus_price.usd_price());
+    updated_solana_payload.mutable_register_payload()->set_liquidity_usd(consensus_price.liquidity());
+    updated_solana_payload.mutable_register_payload()->set_tier(tier);
+    updated_solana_payload.set_signed_hash(consensus_hash_hex);
+    updated_solana_payload.mutable_timestamp()->set_seconds(consensus_price.jupiter_timestamp());
+    
+    // Update guardian payload
+    guardian_payload.mutable_solana_payload()->CopyFrom(updated_solana_payload);
+    guardian_payload.set_payload_hash(consensus_hash_hex);
+    guardian_payload.clear_guardians();
+    
+    // Create our response with consensus data
+    zera_guardian::GuardianPayloadResponse my_consensus_response;
+    my_consensus_response.set_zera_key(GuardianConfig::get_public_key_b58());
+    my_consensus_response.set_solana_key(GuardianConfig::get_solana_public_key_b58());
+    my_consensus_response.set_payload_hash(consensus_hash_hex);
+    my_consensus_response.set_signature(my_signature_b58);
+    my_consensus_response.set_txn_hash(my_response.txn_hash());
+    my_consensus_response.mutable_price_data()->CopyFrom(consensus_price);
+    
+    // Add our own signature
+    guardian_payload.add_guardians()->CopyFrom(my_consensus_response);
+    
+    // Save updated payload and price
+    db_guardians_payloads::store_single(my_response.txn_hash(), guardian_payload.SerializeAsString());
+    db_guardians_payloads::store_single(my_response.txn_hash() + "_OWN", my_consensus_response.SerializeAsString());
+    db_guardians_payloads::store_single(my_response.txn_hash() + "_PRICE", consensus_price.SerializeAsString());
+    
+    // Now request signatures from all reachable guardians
+    zera_guardian::GuardianPayloadRequest sign_request;
+    sign_request.set_zera_key(my_consensus_response.zera_key());
+    sign_request.set_solana_key(my_consensus_response.solana_key());
+    sign_request.set_payload_hash(consensus_hash_hex);
+    sign_request.set_signature(my_signature_b58);
+    sign_request.set_is_solana(true);
+    sign_request.set_txn_hash(my_response.txn_hash());
+    sign_request.mutable_price_data()->CopyFrom(consensus_price);
+    
+    for(auto& guardian : reachable_guardians)
+    {
+        grpc::ClientContext context;
+        zera_guardian::GuardianPayloadResponse response;
+        
+        std::shared_ptr<grpc::Channel> channel = grpc::CreateChannel(
+            guardian.host() + ":" + guardian.port(), 
+            grpc::InsecureChannelCredentials()
+        );
+        std::unique_ptr<zera_guardian::GuardianService::Stub> stub(
+            zera_guardian::GuardianService::NewStub(channel)
+        );
+        
+        grpc::Status status = stub->AuthenticateGuardian(&context, sign_request, &response);
+        if(status.ok())
+        {
+            std::cout << "Received signature from guardian: " << response.zera_key() << std::endl;
+            
+            // Only process if they signed the same hash (consensus price)
+            if(response.payload_hash() == consensus_hash_hex)
+            {
+                process_response(response);
+            }
+            else
+            {
+                std::cout << "Guardian " << response.zera_key() << " signed different hash, ignoring" << std::endl;
+            }
+        }
+        else
+        {
+            std::cout << "Failed to get signature from guardian " << guardian.zera_key() 
+                      << " - " << status.error_message() << std::endl;
+        }
+    }
+
+    // Check if we've reached threshold
+    std::string final_payload_string;
+    zera_guardian::GuardianPayload final_payload;
+    if(db_guardians_payloads::get_single(my_response.txn_hash(), final_payload_string) && 
+       final_payload.ParseFromString(final_payload_string))
+    {
+        std::cout << "PHASE 2 COMPLETE: " << final_payload.guardians().size() << "/" 
+                  << GuardianConfig::get_threshold() << " signatures collected" << std::endl;
     }
 }

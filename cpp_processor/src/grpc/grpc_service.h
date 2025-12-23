@@ -42,6 +42,8 @@ class GuardianImpl final : public zera_guardian::GuardianService::Service {
     grpc::Status GetPayload(grpc::ServerContext *context, const zera_guardian::PayloadRequest *request, zera_guardian::PayloadResponse *response);
     grpc::Status SearchPayload(grpc::ServerContext *context, const zera_guardian::SearchPayloadRequest *request, zera_guardian::SearchPayloadResponse *response);
     grpc::Status AuthenticateGuardian(grpc::ServerContext *context, const zera_guardian::GuardianPayloadRequest *request, zera_guardian::GuardianPayloadResponse *response);
+    // Phase 1 of two-phase price consensus: return cached price without signing
+    grpc::Status GetPriceData(grpc::ServerContext *context, const zera_guardian::PriceDataRequest *request, zera_guardian::PriceDataResponse *response);
     
     void StartService(const std::string &port = "50054")
     {

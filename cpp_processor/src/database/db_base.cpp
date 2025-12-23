@@ -9,6 +9,7 @@
 
 #include "const.h"
 
+const char *const db_token_prices_tag::DB_NAME = "token_prices";
 const char *const db_contracts_tag::DB_NAME = "contracts";
 const char *const db_payloads_tag::DB_NAME = "payloads";
 const char *const guardians_tag::DB_NAME = "guardians";
@@ -31,6 +32,7 @@ template int db_base<db_contracts_tag>::open_db();
 template int db_base<db_payloads_tag>::open_db();
 template int db_base<guardians_tag>::open_db();
 template int db_base<guardians_payloads_tag>::open_db();
+template int db_base<db_token_prices_tag>::open_db();
 
 template <typename T>
 void db_base<T>::close_db()
@@ -41,6 +43,7 @@ template void db_base<db_contracts_tag>::close_db();
 template void db_base<db_payloads_tag>::close_db();
 template void db_base<guardians_tag>::close_db();
 template void db_base<guardians_payloads_tag>::close_db();
+template void db_base<db_token_prices_tag>::close_db();
 
 template <typename T>
 int db_base<T>::get_single(const std::string &key, std::string &value)
@@ -51,6 +54,7 @@ template int db_base<db_contracts_tag>::get_single(const std::string &key, std::
 template int db_base<db_payloads_tag>::get_single(const std::string &key, std::string &value);
 template int db_base<guardians_tag>::get_single(const std::string &key, std::string &value);
 template int db_base<guardians_payloads_tag>::get_single(const std::string &key, std::string &value);
+template int db_base<db_token_prices_tag>::get_single(const std::string &key, std::string &value);
 
 template <typename T>
 int db_base<T>::exist(const std::string &key)
@@ -62,6 +66,7 @@ template int db_base<db_contracts_tag>::exist(const std::string &key);
 template int db_base<db_payloads_tag>::exist(const std::string &key);
 template int db_base<guardians_tag>::exist(const std::string &key);
 template int db_base<guardians_payloads_tag>::exist(const std::string &key);
+template int db_base<db_token_prices_tag>::exist(const std::string &key);
 
 template <typename T>
 int db_base<T>::store_single(const std::string &key, const std::string &value)
@@ -72,6 +77,7 @@ template int db_base<db_contracts_tag>::store_single(const std::string &key, con
 template int db_base<db_payloads_tag>::store_single(const std::string &key, const std::string &value);
 template int db_base<guardians_tag>::store_single(const std::string &key, const std::string &value);
 template int db_base<guardians_payloads_tag>::store_single(const std::string &key, const std::string &value);
+template int db_base<db_token_prices_tag>::store_single(const std::string &key, const std::string &value);
 
 template <typename T>
 int db_base<T>::store_batch(rocksdb::WriteBatch &batch)
@@ -82,6 +88,7 @@ template int db_base<db_contracts_tag>::store_batch(rocksdb::WriteBatch &batch);
 template int db_base<db_payloads_tag>::store_batch(rocksdb::WriteBatch &batch);
 template int db_base<guardians_tag>::store_batch(rocksdb::WriteBatch &batch);
 template int db_base<guardians_payloads_tag>::store_batch(rocksdb::WriteBatch &batch);
+template int db_base<db_token_prices_tag>::store_batch(rocksdb::WriteBatch &batch);
 
 template <typename T>
 int db_base<T>::remove_single(const std::string &key)
@@ -92,6 +99,7 @@ template int db_base<db_contracts_tag>::remove_single(const std::string &key);
 template int db_base<db_payloads_tag>::remove_single(const std::string &key);
 template int db_base<guardians_tag>::remove_single(const std::string &key);
 template int db_base<guardians_payloads_tag>::remove_single(const std::string &key);
+template int db_base<db_token_prices_tag>::remove_single(const std::string &key);
 
 template <typename T>
 int db_base<T>::get_all_data(std::vector<std::string> &keys, std::vector<std::string> &values)
@@ -106,6 +114,7 @@ template int db_base<db_contracts_tag>::get_all_data(std::vector<std::string> &v
 template int db_base<db_payloads_tag>::get_all_data(std::vector<std::string> &values, std::vector<std::string> &keys);
 template int db_base<guardians_tag>::get_all_data(std::vector<std::string> &values, std::vector<std::string> &keys);
 template int db_base<guardians_payloads_tag>::get_all_data(std::vector<std::string> &values, std::vector<std::string> &keys);
+template int db_base<db_token_prices_tag>::get_all_data(std::vector<std::string> &values, std::vector<std::string> &keys);
 
 template <typename T>
 int db_base<T>::remove_all()
@@ -129,6 +138,7 @@ template int db_base<db_contracts_tag>::remove_all();
 template int db_base<db_payloads_tag>::remove_all();
 template int db_base<guardians_tag>::remove_all();
 template int db_base<guardians_payloads_tag>::remove_all();
+template int db_base<db_token_prices_tag>::remove_all();
 
 template <typename T>
 int db_base<T>::compact_all()
@@ -139,3 +149,4 @@ template int db_base<db_contracts_tag>::compact_all();
 template int db_base<db_payloads_tag>::compact_all();
 template int db_base<guardians_tag>::compact_all();
 template int db_base<guardians_payloads_tag>::compact_all();
+template int db_base<db_token_prices_tag>::compact_all();

@@ -105,21 +105,21 @@ void config_program()
 
     auth->set_zera_key("A_c_C68BgMJks69fsn5yr4cKNnYuw9yztW3vBNyk4hCyr3iE");
     auth->set_solana_key("C68BgMJks69fsn5yr4cKNnYuw9yztW3vBNyk4hCyr3iE");
-    auth->set_host("64.23.237.183");
+    auth->set_host("157.245.0.47");
     auth->set_port("50055");
 
     zera_guardian::GuardianAuth *auth1 = all_guardian_auth.add_guardians();
 
     auth1->set_zera_key("A_c_B1NgczXgVbJjJLUdbHkQ5xe6fxnzvzQk7MP7o6JqK3dp");
     auth1->set_solana_key("B1NgczXgVbJjJLUdbHkQ5xe6fxnzvzQk7MP7o6JqK3dp");
-    auth1->set_host("194.182.188.19");
+    auth1->set_host("64.23.138.122");
     auth1->set_port("50055");
 
     zera_guardian::GuardianAuth *auth2 = all_guardian_auth.add_guardians();
 
     auth2->set_zera_key("A_c_9aZ6ZymbUETdA9neSnLjvjj9iD8SqHfKo8L9QFtv1PGJ");
     auth2->set_solana_key("9aZ6ZymbUETdA9neSnLjvjj9iD8SqHfKo8L9QFtv1PGJ");
-    auth2->set_host("194.182.163.71");
+    auth2->set_host("192.168.1.80");
     auth2->set_port("50055");
 
     all_guardian_auth.set_threshold(2);

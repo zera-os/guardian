@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include "guardian.pb.h"
 
 struct MetadataProgram{
     std::string name;
@@ -21,5 +22,7 @@ struct PythPrice{
 namespace metadata{
     int metadata_program(const std::string &mint_base58, MetadataProgram &metadata_program);
     int get_pyth_price(const std::string &pyth_price_account, PythPrice &pyth_price);
-    int get_usd_price_from_jupiter(const std::string &mint_id, double &usd_price);
+    bool get_usd_price_from_jupiter(const std::string &mint_id, zera_guardian::PriceData &price_data);
+    // Get full price data with RocksDB caching (10-min TTL) - returns all data needed for guardian consensus
+    bool get_price_data(const std::string &mint_id, zera_guardian::PriceData &price_data);
 }

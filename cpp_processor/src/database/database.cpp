@@ -31,6 +31,10 @@ void database::close_db(rocksdb::DB*& db)
 
 int database::store_single(rocksdb::DB* db, const std::string& key, const std::string& data)
 {
+    if (db == nullptr) {
+        std::cerr << "ERROR: database::store_single called with null db pointer for key: " << key << std::endl;
+        return 0;
+    }
     rocksdb::Status status = db->Put(rocksdb::WriteOptions(), key, data);
     if (!status.ok()) {
         return 0;
@@ -40,6 +44,10 @@ int database::store_single(rocksdb::DB* db, const std::string& key, const std::s
 
 int database::get_data(rocksdb::DB* db, const std::string& key, std::string& data)
 {
+    if (db == nullptr) {
+        std::cerr << "ERROR: database::get_data called with null db pointer for key: " << key << std::endl;
+        return 0;
+    }
     rocksdb::Status status = db->Get(rocksdb::ReadOptions(), key, &data);
     if (!status.ok() || status.IsNotFound()) {
         return 0;

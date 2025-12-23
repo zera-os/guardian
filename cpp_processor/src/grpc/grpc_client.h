@@ -28,6 +28,7 @@ public:
     void ActivityRequest(const zera_api::ActivityRequest& request); 
     static void set_server_address(const std::string& server_address);
     static void SmartContractEventsSearchRequest(const zera_api::SmartContractEventsSearchRequest& request);
+    static void TokenPriceRequest(const std::string& contract_id, uint64_t& usd_price, uint64_t& liquidity);
 
     
     private:

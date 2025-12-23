@@ -2,6 +2,7 @@
 #include "db_base.h"
 #include "signatures.h"
 #include <algorithm>
+#include <map>
 #include <mutex>
 #include <unordered_map>
 #include "guardian_config.h"
@@ -85,6 +86,44 @@ grpc::Status GuardianImpl::AuthenticateGuardian(grpc::ServerContext *context, co
     //Copy my own payload to the response
     response->CopyFrom(guardian_payload_own);
 
+    // If we have stored price data, include it in the response for consensus
+    // This allows other guardians to select the price with lowest jupiter_block_id
+    std::string stored_price_string;
+    zera_guardian::PriceData stored_price;
+    if(db_guardians_payloads::get_single(request->txn_hash() + "_PRICE", stored_price_string) &&
+       stored_price.ParseFromString(stored_price_string))
+    {
+        // If request has price data, compare and potentially update our stored price
+        if(request->has_price_data())
+        {
+            const auto& incoming_price = request->price_data();
+            // Select price with lowest jupiter_block_id (earliest observation)
+            // If block_ids are equal, use lowest timestamp as tiebreaker
+            if(incoming_price.jupiter_block_id() < stored_price.jupiter_block_id() ||
+               (incoming_price.jupiter_block_id() == stored_price.jupiter_block_id() && 
+                incoming_price.jupiter_timestamp() < stored_price.jupiter_timestamp()))
+            {
+                std::cout << "📊 Updating stored price with earlier price from " << request->zera_key() 
+                          << " (block_id: " << incoming_price.jupiter_block_id() << " vs " 
+                          << stored_price.jupiter_block_id() << ")" << std::endl;
+                stored_price.CopyFrom(incoming_price);
+                db_guardians_payloads::store_single(request->txn_hash() + "_PRICE", stored_price.SerializeAsString());
+            }
+        }
+        // Always include our (potentially updated) price in the response
+        response->mutable_price_data()->CopyFrom(stored_price);
+        std::cout << "📊 Including price data in response (block_id: " << stored_price.jupiter_block_id() << ")" << std::endl;
+    }
+    else if(request->has_price_data())
+    {
+        // We don't have stored price but request has one - store it and include in response
+        std::cout << "📊 Storing price data from " << request->zera_key() << " (block_id: " 
+                  << request->price_data().jupiter_block_id() << ")" << std::endl;
+        stored_price.CopyFrom(request->price_data());
+        db_guardians_payloads::store_single(request->txn_hash() + "_PRICE", stored_price.SerializeAsString());
+        response->mutable_price_data()->CopyFrom(stored_price);
+    }
+
     if(db_payloads::exist(request->payload_hash())){
         return grpc::Status::OK;
     }
@@ -122,11 +161,30 @@ grpc::Status GuardianImpl::AuthenticateGuardian(grpc::ServerContext *context, co
         }
     } // Mutex released here
 
+    // Reload payload after mutex to get latest state and check threshold
+    std::string final_payload_string;
+    zera_guardian::GuardianPayload final_check_payload;
+    if(!db_guardians_payloads::get_single(request->txn_hash(), final_payload_string) || 
+       !final_check_payload.ParseFromString(final_payload_string))
+    {
+        std::cout << "❌ Failed to reload guardian payload for threshold check" << std::endl;
+        return grpc::Status::OK;
+    }
+
     //if we have threshold number of guardians, we can store the payload for relayers
-    if(guardian_payload.guardians().size() >= GuardianConfig::get_threshold()){
+    if(final_check_payload.guardians().size() >= GuardianConfig::get_threshold()){
+        // Deduplicate guardians by zera_key before building final payload
+        std::map<std::string, zera_guardian::GuardianPayloadResponse> unique_guardians;
+        for(auto& guardian : final_check_payload.guardians()){
+            // Only add if not already present (first occurrence wins)
+            if(unique_guardians.find(guardian.zera_key()) == unique_guardians.end()){
+                unique_guardians[guardian.zera_key()] = guardian;
+            }
+        }
+        
         std::vector<zera_guardian::GuardianPayloadResponse> guardian_responses;
         int threshold = GuardianConfig::get_threshold();
-        for(auto& guardian : guardian_payload.guardians()){
+        for(auto& [key, guardian] : unique_guardians){
             guardian_responses.push_back(guardian);
         }
         // Sort guardian keys alphabetically by zera_key
@@ -136,7 +194,7 @@ grpc::Status GuardianImpl::AuthenticateGuardian(grpc::ServerContext *context, co
         if(request->is_solana()){
 
             zera_guardian::SolanaPayload solana_payload;
-            solana_payload.CopyFrom(guardian_payload.solana_payload());
+            solana_payload.CopyFrom(final_check_payload.solana_payload());
             solana_payload.set_signed_hash(request->payload_hash());
             int x = 0;
             for(auto& guardian : guardian_responses){
@@ -152,7 +210,7 @@ grpc::Status GuardianImpl::AuthenticateGuardian(grpc::ServerContext *context, co
         }
         else{
             zera_guardian::ZeraPayload zera_payload;
-            zera_payload.CopyFrom(guardian_payload.zera_payload());
+            zera_payload.CopyFrom(final_check_payload.zera_payload());
             zera_payload.set_signed_hash(request->payload_hash());
             int x = 0;
             for(auto& guardian : guardian_responses){
@@ -175,6 +233,43 @@ grpc::Status GuardianImpl::AuthenticateGuardian(grpc::ServerContext *context, co
         return grpc::Status(grpc::StatusCode::INTERNAL, std::string("Exception: ") + e.what());
     } catch (...) {
         std::cerr << "💥 UNKNOWN EXCEPTION in AuthenticateGuardian" << std::endl;
+        return grpc::Status(grpc::StatusCode::INTERNAL, "Unknown exception");
+    }
+}
+
+// Phase 1 of two-phase price consensus: return cached price without signing
+grpc::Status GuardianImpl::GetPriceData(grpc::ServerContext *context, const zera_guardian::PriceDataRequest *request, zera_guardian::PriceDataResponse *response)
+{
+    try {
+        std::cout << "📊 GetPriceData called for mint: " << request->mint_address() << std::endl;
+        
+        // Set our guardian key in the response
+        response->set_zera_key(GuardianConfig::get_public_key_b58());
+        
+        // Try to get stored price data for this transaction
+        std::string stored_price_string;
+        zera_guardian::PriceData stored_price;
+        if(db_guardians_payloads::get_single(request->txn_hash() + "_PRICE", stored_price_string) &&
+           stored_price.ParseFromString(stored_price_string))
+        {
+            response->set_has_price(true);
+            response->mutable_price_data()->CopyFrom(stored_price);
+            std::cout << "📊 Returning cached price (block_id: " << stored_price.jupiter_block_id() 
+                      << ", price: " << stored_price.usd_price() << ")" << std::endl;
+        }
+        else
+        {
+            response->set_has_price(false);
+            std::cout << "📊 No cached price for txn: " << request->txn_hash() << std::endl;
+        }
+        
+        return grpc::Status::OK;
+        
+    } catch (const std::exception& e) {
+        std::cerr << "💥 EXCEPTION in GetPriceData: " << e.what() << std::endl;
+        return grpc::Status(grpc::StatusCode::INTERNAL, std::string("Exception: ") + e.what());
+    } catch (...) {
+        std::cerr << "💥 UNKNOWN EXCEPTION in GetPriceData" << std::endl;
         return grpc::Status(grpc::StatusCode::INTERNAL, "Unknown exception");
     }
 }

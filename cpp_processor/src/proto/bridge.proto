@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+
+package zera_bridge;
+
+service BridgeService{
+    rpc MintServiceSOL(MintEventSOL) returns (google.protobuf.Empty);     //A mint event happened on the bridge
+    rpc UnlockServiceSOL(UnlockEventSOL) returns (google.protobuf.Empty); //A unlock event happened on the bridge
+    rpc LockServiceSOL(LockEventSOL) returns (google.protobuf.Empty);     //A lock event happened on the bridge
+    rpc BurnServiceSOL(BurnEventSOL) returns (google.protobuf.Empty);     //A burn event happened on the bridge
+    
+    // rpc MintServiceZRA(MintEventZRA) returns (google.protobuf.Empty);     //A mint event happened on the bridge
+    // rpc UnlockServiceZRA(UnlockEventZRA) returns (google.protobuf.Empty); //A unlock event happened on the bridge
+    // rpc LockServiceZRA(LockEventZRA) returns (google.protobuf.Empty);     //A lock event happened on the bridge
+}
+
+message MintEventSOL{
+    string signature = 1; //Signature of the mint event signed by the mint account
+    string token_id = 2; //Token ID of the minted token
+    string amount = 3;   //Amount of the minted token
+    string owner_hex = 4; //Owner of the minted token in base64
+    string token_account_hex = 5; //Token account of the minted token in base64
+    string mint_hex = 6; //Mint of the minted token in base64
+    uint64 slot = 7; //Slot of the mint event
+    uint64 decimals = 8; //Decimals of the minted token
+    google.protobuf.Timestamp timestamp = 9; //Timestamp of the mint event
+}
+
+message UnlockEventSOL{
+    string signature = 1; //Signature of the unlock event signed by the unlock account
+    string amount = 2; //Amount of the unlocked token
+    string recipient = 3; //Recipient of the unlocked token in base64
+    string vault= 4;      //Vault address of the unlocked token
+    uint64 nonce = 5;      //Nonce of the unlock event
+    uint64 slot = 6; //Slot of the unlock event
+    google.protobuf.Timestamp timestamp = 7; //Timestamp of the unlock event
+}
+
+message LockEventSOL{
+    string signature = 1;  //Signature of the lock event signed by the lock account
+    string amount = 2;     //Amount of the locked token
+    string signer = 3;     //Signer of the locked token in base64
+    string vault = 4;      //Vault address of the locked token
+    uint64 nonce = 5;      //Nonce of the lock event
+    uint64 slot = 6;       //Slot of the lock event
+    google.protobuf.Timestamp timestamp = 7; //Timestamp of the lock event
+}
+
+message BurnEventSOL{
+    string signature = 1; //Signature of the burn event signed by the burn account
+    string amount = 2; //Amount of the burned token
+    string signer = 3; //Signer of the burned token in base64
+    string token_account = 4; //Token account of the burned token in base64
+    string mint = 5; //Mint of the burned token in base64
+    uint64 slot = 6; //Slot of the burn event
+    uint64 decimals = 7; //Decimals of the burned token
+    google.protobuf.Timestamp timestamp = 8; //Timestamp of the burn event
+}

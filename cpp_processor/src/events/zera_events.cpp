@@ -9,6 +9,8 @@
 #include "encoding.h"
 #include "metadata_program.h"
 #include <sstream>
+#include "grpc_client.h"
+#include "zera_api.pb.h"
 
 namespace
 {
@@ -107,7 +109,7 @@ void events::process_zera_events(const zera_api::SmartContractEventsResponse *re
 
     std::string txn_hash = request->txn_hash();
 
-    if(db_guardians_payloads::exist(txn_hash) || db_payloads::exist(txn_hash))
+    if (db_guardians_payloads::exist(txn_hash) || db_payloads::exist(txn_hash))
     {
         std::cout << "Payload already processed" << std::endl;
         return;
@@ -194,13 +196,18 @@ void events::update_guardian_keys(const std::vector<std::string> &keys, const st
 
     // Validate and parse threshold
     int threshold_int;
-    try {
+    try
+    {
         threshold_int = std::stoi(threshold);
         std::cout << "Threshold value: " << threshold_int << std::endl;
-    } catch (const std::invalid_argument& e) {
+    }
+    catch (const std::invalid_argument &e)
+    {
         std::cerr << "❌ ERROR: Invalid threshold value - not a number: '" << threshold << "'" << std::endl;
         return;
-    } catch (const std::out_of_range& e) {
+    }
+    catch (const std::out_of_range &e)
+    {
         std::cerr << "❌ ERROR: Threshold value out of range: '" << threshold << "'" << std::endl;
         return;
     }
@@ -225,7 +232,7 @@ void events::update_guardian_keys(const std::vector<std::string> &keys, const st
     zera_guardian::SolanaPayload solana_payload;
     solana_payload.set_signed_hash(hash_hex);
     solana_payload.mutable_update_guardian_keys_payload()->CopyFrom(update_guardian_keys_payload);
-    //solana_payload.mutable_timestamp()->set_seconds(timestamp);
+    // solana_payload.mutable_timestamp()->set_seconds(timestamp);
 
     payload::process_solana_payload(solana_payload, hash, txn_hash, timestamp);
 
@@ -239,6 +246,7 @@ void events::send_native_zera_to_solana(const std::vector<std::string> &keys, co
     std::string solana_address;
     std::string nonce;
     std::string mint_id;
+    std::string zera_address;
 
     for (int i = 0; i < keys.size(); i++)
     {
@@ -260,11 +268,26 @@ void events::send_native_zera_to_solana(const std::vector<std::string> &keys, co
         {
             nonce = values[i];
         }
+        else if (keys[i] == "zera_address")
+        {
+            zera_address = values[i];
+        }
     }
 
-    if (contract_id.empty() || amount.empty() || solana_address.empty())
+    if (contract_id.empty() || amount.empty() || solana_address.empty() || !events::check_solana_account(solana_address))
     {
-        std::cout << "Missing required fields" << std::endl;
+        std::cout << "Missing required fields or Invalid Solana address" << std::endl;
+
+        std::vector<std::string> keys;
+        std::vector<std::string> values;
+
+        keys.push_back("zera_contract_id");
+        keys.push_back("amount");
+        keys.push_back("recipient");
+        values.push_back(contract_id);
+        values.push_back(amount);
+        values.push_back(zera_address);
+        events::release_native_zera_to_zera(keys, values, txn_hash);
         return;
     }
 
@@ -274,15 +297,15 @@ void events::send_native_zera_to_solana(const std::vector<std::string> &keys, co
     {
         std::cout << "Contract not found, creating new contract" << std::endl;
         db_contracts::store_single(contract_id, "1");
-        create_wrapped_zera_to_solana(contract_id, amount, solana_address, txn_hash, timestamp);
+        create_wrapped_zera_to_solana(contract_id, amount, solana_address, zera_address, txn_hash, timestamp);
     }
     else
     {
-        mint_native_zera_to_solana(contract_id, amount, solana_address, txn_hash, timestamp);
+        mint_native_zera_to_solana(contract_id, amount, solana_address, zera_address, txn_hash, timestamp);
     }
 }
 
-void events::create_wrapped_zera_to_solana(const std::string contract_id, const std::string amount, const std::string solana_address, const std::string txn_hash, const uint64_t timestamp)
+void events::create_wrapped_zera_to_solana(const std::string contract_id, const std::string amount, const std::string solana_address, const std::string zera_address, const std::string txn_hash, const uint64_t timestamp)
 {
     zera_txn::InstrumentContract contract = TXNClient::GetContract(contract_id);
 
@@ -291,7 +314,41 @@ void events::create_wrapped_zera_to_solana(const std::string contract_id, const 
         std::cout << "Contract not found" << std::endl;
         return;
     }
+    uint64_t usd_amount = 0;
+    uint64_t liquidity_usd = 0;
 
+    GrpcClient::TokenPriceRequest(contract_id, usd_amount, liquidity_usd);
+
+    if(usd_amount == 0 || contract_id != "$ZRA+0000")
+    {
+        std::cout << "Failed to get USD price for contract id: " << contract_id << ", send refund" << std::endl;
+        std::vector<std::string> keys;
+        std::vector<std::string> values;
+
+        keys.push_back("zera_contract_id");
+        keys.push_back("amount");
+        keys.push_back("recipient");
+        values.push_back(contract_id);
+        values.push_back(amount);
+        values.push_back(zera_address);
+        events::release_native_zera_to_zera(keys, values, txn_hash);
+
+        return;
+    }
+
+    // Hardcode usd amount for native zera tokens for now
+    liquidity_usd = 10000000000000000;
+    // Calculate tier based on liquidity
+    uint8_t tier = 1;
+    
+    // Create PriceData for guardian consensus
+    zera_guardian::PriceData price_data;
+    price_data.set_usd_price(usd_amount);
+    price_data.set_liquidity(liquidity_usd);
+    // For Zera validator prices, we use current timestamp as block_id since there's no Jupiter block
+    price_data.set_jupiter_block_id(timestamp);
+    price_data.set_jupiter_timestamp(timestamp);
+    
     zera_guardian::SolanaContractPayload contract_payload;
 
     std::string uri = "";
@@ -303,6 +360,23 @@ void events::create_wrapped_zera_to_solana(const std::string contract_id, const 
             contract_payload.set_uri(kvp.value());
             break;
         }
+    }
+
+    if (!events::check_solana_account(solana_address))
+    {
+        std::cout << "Invalid Solana address, send refund" << std::endl;
+        std::vector<std::string> keys;
+        std::vector<std::string> values;
+
+        keys.push_back("zera_contract_id");
+        keys.push_back("amount");
+        keys.push_back("recipient");
+        values.push_back(contract_id);
+        values.push_back(amount);
+        values.push_back(zera_address);
+        events::release_native_zera_to_zera(keys, values, txn_hash);
+
+        return;
     }
     contract_payload.set_uri(uri);
 
@@ -317,22 +391,23 @@ void events::create_wrapped_zera_to_solana(const std::string contract_id, const 
     contract_payload.set_name(contract.name());
     contract_payload.set_symbol(contract.symbol());
     contract_payload.set_txn_hash(txn_hash);
+    contract_payload.set_usd_amount(usd_amount);
+    contract_payload.set_liquidity_usd(liquidity_usd);
+    contract_payload.set_tier(tier);
 
-    uint64_t usd_amount = 0;
-
-    auto hash = Hashing::build_wrapped_zera_to_solana_hash(amt, solana_address, contract_id, contract.name(), contract.symbol(), decimals_size, uri, txn_hash, timestamp, usd_amount);
+    auto hash = Hashing::build_wrapped_zera_to_solana_hash(amt, solana_address, contract_id, contract.name(), contract.symbol(), decimals_size, uri, txn_hash, timestamp, usd_amount, liquidity_usd, tier);
 
     auto hash_hex = to_hex(hash);
 
     zera_guardian::SolanaPayload solana_payload;
     solana_payload.set_signed_hash(hash_hex);
     solana_payload.mutable_contract_payload()->CopyFrom(contract_payload);
-    //solana_payload.mutable_timestamp()->set_seconds(timestamp);
+    // solana_payload.mutable_timestamp()->set_seconds(timestamp);
 
-    payload::process_solana_payload(solana_payload, hash, txn_hash, timestamp);
+    payload::process_solana_wrapped_payload(solana_payload, hash, txn_hash, timestamp, price_data);
 }
 
-void events::mint_native_zera_to_solana(const std::string contract_id, const std::string amount, const std::string solana_address, const std::string txn_hash, const uint64_t timestamp)
+void events::mint_native_zera_to_solana(const std::string contract_id, const std::string amount, const std::string solana_address, const std::string zera_address, const std::string txn_hash, const uint64_t timestamp)
 {
 
     zera_guardian::SolanaMintPayload mint_payload;
@@ -343,25 +418,73 @@ void events::mint_native_zera_to_solana(const std::string contract_id, const std
     mint_payload.set_solana_wallet_address(solana_address);
     mint_payload.set_txn_hash(txn_hash);
 
-    uint64_t usd_amount = 0;
-    std::string mint_id;
-    if (db_contracts::get_single(contract_id, mint_id))
+    if (!events::check_solana_account(solana_address))
     {
-        double usd_price = 0.0;
-        metadata::get_usd_price_from_jupiter(mint_id, usd_price);
-        usd_amount = static_cast<uint64_t>(usd_price * 100);
+        std::cout << "Invalid Solana address, send refund" << std::endl;
+        std::vector<std::string> keys;
+        std::vector<std::string> values;
+
+        keys.push_back("zera_contract_id");
+        keys.push_back("amount");
+        keys.push_back("recipient");
+        values.push_back(contract_id);
+        values.push_back(amount);
+        values.push_back(zera_address);
+        events::release_native_zera_to_zera(keys, values, txn_hash);
+
+        return;
     }
 
-    auto hash = Hashing::build_wrapped_zera_to_solana_mint_hash(amt, solana_address, contract_id, txn_hash, timestamp, usd_amount);
+    uint64_t usd_amount = 0;
+    uint64_t liquidity_usd = 0;
+    std::string mint_id;
+
+    GrpcClient::TokenPriceRequest(contract_id, usd_amount, liquidity_usd);
+
+    if(usd_amount == 0 || contract_id != "$ZRA+0000")
+    {
+        std::cout << "Failed to get USD price for contract id: " << contract_id << ", send refund" << std::endl;
+        std::vector<std::string> keys;
+        std::vector<std::string> values;
+
+        keys.push_back("zera_contract_id");
+        keys.push_back("amount");
+        keys.push_back("recipient");
+        values.push_back(contract_id);
+        values.push_back(amount);
+        values.push_back(zera_address);
+        events::release_native_zera_to_zera(keys, values, txn_hash);
+
+        return;
+    }
+
+
+    // Hardcode usd amount for native zera tokens for now
+    liquidity_usd = 10000000000000000;
+    // Calculate tier based on liquidity
+    uint8_t tier = 1;
+
+    // Create PriceData for guardian consensus
+    zera_guardian::PriceData price_data;
+    price_data.set_usd_price(usd_amount);
+    price_data.set_liquidity(liquidity_usd);
+    // For Zera validator prices, we use current timestamp as block_id since there's no Jupiter block
+    price_data.set_jupiter_block_id(timestamp);
+    price_data.set_jupiter_timestamp(timestamp);
+
+    mint_payload.set_liquidity_usd(liquidity_usd);
+    mint_payload.set_tier(tier);
+    mint_payload.set_usd_amount(usd_amount);
+
+    auto hash = Hashing::build_wrapped_zera_to_solana_mint_hash(amt, solana_address, contract_id, txn_hash, timestamp, usd_amount, liquidity_usd, tier);
 
     auto hash_hex = to_hex(hash);
 
     zera_guardian::SolanaPayload solana_payload;
     solana_payload.set_signed_hash(hash_hex);
     solana_payload.mutable_mint_payload()->CopyFrom(mint_payload);
-    //solana_payload.mutable_timestamp()->set_seconds(timestamp);
 
-    payload::process_solana_payload(solana_payload, hash, txn_hash, timestamp);
+    payload::process_solana_wrapped_payload(solana_payload, hash, txn_hash, timestamp, price_data);
 }
 
 void events::release_native_solana_to_solana(const std::vector<std::string> &keys, const std::vector<std::string> &values, const std::string txn_hash, const uint64_t timestamp)
@@ -371,6 +494,7 @@ void events::release_native_solana_to_solana(const std::vector<std::string> &key
     std::string amount;
     std::string solana_address;
     std::string mint_id;
+    std::string zera_address;
     double usd_price = 0.0;
 
     for (int i = 0; i < keys.size(); i++)
@@ -392,6 +516,10 @@ void events::release_native_solana_to_solana(const std::vector<std::string> &key
         {
             mint_id = values[i];
         }
+        else if (keys[i] == "zera_address")
+        {
+            zera_address = values[i];
+        }
     }
 
     std::string used_mint_id = mint_id;
@@ -399,14 +527,44 @@ void events::release_native_solana_to_solana(const std::vector<std::string> &key
     {
         used_mint_id = WRAPPED_SOL_MINT_ID;
     }
+    zera_guardian::PriceData price_data;
+    zera_guardian::SolanaReleasePayload release_payload;
 
-    metadata::get_usd_price_from_jupiter(used_mint_id, usd_price);
-
-    uint64_t usd_amount_u64 = static_cast<uint64_t>(usd_price * 100);
-
-    if (contract_id.empty() || amount.empty() || solana_address.empty() || mint_id.empty())
+    if(!metadata::get_usd_price_from_jupiter(mint_id, price_data))
     {
-        std::cout << "Missing required fields" << std::endl;
+        release_payload.set_usd_amount(0);
+        release_payload.set_liquidity_usd(0);
+        release_payload.set_tier(2);
+    }
+    else
+    {
+        release_payload.set_usd_amount(price_data.usd_price());
+        release_payload.set_liquidity_usd(price_data.liquidity());
+        
+        if(price_data.liquidity() < minimum_liquidity)
+        {
+            release_payload.set_tier(0);
+        }
+        else 
+        {
+            release_payload.set_tier(1);
+        }
+    }
+
+    if (contract_id.empty() || amount.empty() || solana_address.empty() || mint_id.empty() || !events::check_solana_account(solana_address))
+    {
+        std::cout << "Missing required fields or Invalid Solana address" << std::endl;
+
+        std::vector<std::string> keys;
+        std::vector<std::string> values;
+
+        keys.push_back("zera_contract_id");
+        keys.push_back("amount");
+        keys.push_back("recipient");
+        values.push_back(contract_id);
+        values.push_back(amount);
+        values.push_back(zera_address);
+        events::mint_native_solana_to_zera(keys, values, txn_hash);
         return;
     }
 
@@ -416,24 +574,21 @@ void events::release_native_solana_to_solana(const std::vector<std::string> &key
     //     return;
     // }
 
-    zera_guardian::SolanaReleasePayload release_payload;
-
     uint64_t amt = std::stoull(amount);
     release_payload.set_zera_contract_id(contract_id);
     release_payload.set_amount(amt);
     release_payload.set_solana_wallet_address(solana_address);
     release_payload.set_solana_mint_address(mint_id);
     release_payload.set_txn_hash(txn_hash);
-    release_payload.set_usd_amount(usd_amount_u64);
 
     std::vector<uint8_t> hash;
     if (mint_id != SOL_MINT_ID)
     {
-        hash = Hashing::build_release_spl_hash(amt, release_payload.solana_wallet_address(), txn_hash, mint_id, timestamp, usd_amount_u64);
+        hash = Hashing::build_release_spl_hash(amt, release_payload.solana_wallet_address(), txn_hash, mint_id, timestamp, price_data.usd_price(), price_data.liquidity(), release_payload.tier());
     }
     else
     {
-        hash = Hashing::build_release_hash(amt, release_payload.solana_wallet_address(), txn_hash, timestamp, usd_amount_u64);
+        hash = Hashing::build_release_hash(amt, release_payload.solana_wallet_address(), txn_hash, timestamp, price_data.usd_price());
     }
 
     auto hash_hex = to_hex(hash);
@@ -442,7 +597,7 @@ void events::release_native_solana_to_solana(const std::vector<std::string> &key
     zera_guardian::SolanaPayload solana_payload;
     solana_payload.set_signed_hash(hash_hex);
     solana_payload.mutable_release_payload()->CopyFrom(release_payload);
-    //solana_payload.mutable_timestamp()->set_seconds(timestamp);
+    // solana_payload.mutable_timestamp()->set_seconds(timestamp);
 
     payload::process_solana_payload(solana_payload, hash, txn_hash, timestamp);
 }
