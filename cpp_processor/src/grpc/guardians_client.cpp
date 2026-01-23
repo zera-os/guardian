@@ -361,13 +361,15 @@ void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::Guardia
         return;
     }
 
-    std::cout << "Starting TWO-PHASE PRICE CONSENSUS for txn: " << my_response.txn_hash() << std::endl;
-    std::cout << "Our price data - block_id: " << price_data.jupiter_block_id() 
+    std::cout << "🔄 Starting TWO-PHASE PRICE CONSENSUS for txn: " << my_response.txn_hash() << std::endl;
+    std::cout << "📊 Our price data - block_id: " << price_data.jupiter_block_id() 
               << ", price: " << price_data.usd_price() 
               << ", liquidity: " << price_data.liquidity() << std::endl;
 
+    // ========================================
     // PHASE 1: Collect all price data (NO SIGNING)
-
+    // ========================================
+    std::cout << "📊 PHASE 1: Collecting price data from all guardians..." << std::endl;
     
     // Track the consensus price - start with our own price
     zera_guardian::PriceData consensus_price;
@@ -420,21 +422,24 @@ void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::Guardia
             }
             else
             {
-                std::cout << "Guardian " << guardian.zera_key() << " has no cached price yet" << std::endl;
+                std::cout << "📊 Guardian " << guardian.zera_key() << " has no cached price yet" << std::endl;
             }
         }
         else
         {
-            std::cout << "Failed to get price from guardian " << guardian.zera_key() 
+            std::cout << "⚠️ Failed to get price from guardian " << guardian.zera_key() 
                       << " - Code: " << status.error_code() << std::endl;
         }
     }
 
-    std::cout << "PHASE 1 COMPLETE: Consensus price block_id=" << consensus_price.jupiter_block_id() 
+    std::cout << "📊 PHASE 1 COMPLETE: Consensus price block_id=" << consensus_price.jupiter_block_id() 
               << ", price=" << consensus_price.usd_price() << std::endl;
-    std::cout << "Reachable guardians: " << reachable_guardians.size() << std::endl;
+    std::cout << "📊 Reachable guardians: " << reachable_guardians.size() << std::endl;
 
+    // ========================================
     // PHASE 2: Sign consensus price and collect signatures
+    // ========================================
+    std::cout << "✍️ PHASE 2: Signing consensus price and collecting signatures..." << std::endl;
     
     // Build the hash with consensus price
     auto register_payload = guardian_payload.solana_payload().register_payload();
@@ -470,7 +475,7 @@ void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::Guardia
     auto my_signature = signatures::sign_hash(consensus_hash, GuardianConfig::get_key_pair());
     std::string my_signature_b58 = base58_encode(my_signature);
     
-    std::cout << "Consensus hash: " << consensus_hash_hex << std::endl;
+    std::cout << "✍️ Consensus hash: " << consensus_hash_hex << std::endl;
     
     // Update our stored payload with consensus price
     zera_guardian::SolanaPayload updated_solana_payload;
@@ -529,7 +534,7 @@ void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::Guardia
         grpc::Status status = stub->AuthenticateGuardian(&context, sign_request, &response);
         if(status.ok())
         {
-            std::cout << "Received signature from guardian: " << response.zera_key() << std::endl;
+            std::cout << "✍️ Received signature from guardian: " << response.zera_key() << std::endl;
             
             // Only process if they signed the same hash (consensus price)
             if(response.payload_hash() == consensus_hash_hex)
@@ -538,12 +543,12 @@ void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::Guardia
             }
             else
             {
-                std::cout << "Guardian " << response.zera_key() << " signed different hash, ignoring" << std::endl;
+                std::cout << "⚠️ Guardian " << response.zera_key() << " signed different hash, ignoring" << std::endl;
             }
         }
         else
         {
-            std::cout << "Failed to get signature from guardian " << guardian.zera_key() 
+            std::cout << "⚠️ Failed to get signature from guardian " << guardian.zera_key() 
                       << " - " << status.error_message() << std::endl;
         }
     }
@@ -554,7 +559,7 @@ void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::Guardia
     if(db_guardians_payloads::get_single(my_response.txn_hash(), final_payload_string) && 
        final_payload.ParseFromString(final_payload_string))
     {
-        std::cout << "PHASE 2 COMPLETE: " << final_payload.guardians().size() << "/" 
+        std::cout << "✅ PHASE 2 COMPLETE: " << final_payload.guardians().size() << "/" 
                   << GuardianConfig::get_threshold() << " signatures collected" << std::endl;
     }
 }

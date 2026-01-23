@@ -111,6 +111,10 @@ void events::create_wrapped_solana_to_zera(const std::vector<std::string> &keys,
         metadata_program.uri = "";
         metadata_program.update_authority = "";
     }
+    zera_guardian::PriceData price_data;
+    std::string price_data_string;
+    db_token_prices::get_single(PRICE_DATA_KEY + solana_mint_id, price_data_string);
+    price_data.ParseFromString(price_data_string);
 
     zera_guardian::ZeraContractPayload contract_payload;
 
@@ -122,7 +126,7 @@ void events::create_wrapped_solana_to_zera(const std::vector<std::string> &keys,
     contract_payload.set_solana_mint_address(solana_mint_id);
     contract_payload.set_uri(metadata_program.uri);
     contract_payload.set_solana_authorized_address(metadata_program.update_authority);
-
+    contract_payload.set_usd_price(price_data.usd_price().to_string());
     contract_payload.set_tx_signature(tx_signature);
 
 
@@ -135,6 +139,7 @@ void events::create_wrapped_solana_to_zera(const std::vector<std::string> &keys,
     hash_strings.push_back(contract_payload.solana_mint_address());
     hash_strings.push_back(contract_payload.uri());
     hash_strings.push_back(contract_payload.solana_authorized_address());
+    hash_strings.push_back(price_data.usd_price());
     hash_strings.push_back(tx_signature);
 
     auto hash = Hashing::hash_strings(hash_strings);
@@ -236,18 +241,24 @@ void events::mint_native_solana_to_zera(const std::vector<std::string> &keys, co
         std::cout << "No amount, solana mint id, or recipient found in event data" << std::endl;
         return;
     }
+    zera_guardian::PriceData price_data;
+    std::string price_data_string;
+    db_token_prices::get_single(PRICE_DATA_KEY + solana_mint_id, price_data_string);
+    price_data.ParseFromString(price_data_string);
 
     zera_guardian::ZeraMintPayload mint_payload;
 
     mint_payload.set_solana_mint_address(solana_mint_id);
     mint_payload.set_amount(amount);
     mint_payload.set_zera_wallet_address(recipient);
+    mint_payload.set_usd_price(price_data.usd_price().to_string());
     mint_payload.set_tx_signature(tx_signature);
 
     std::vector<std::string> hash_strings;
     hash_strings.push_back(mint_payload.solana_mint_address());
     hash_strings.push_back(mint_payload.amount());
     hash_strings.push_back(mint_payload.zera_wallet_address());
+    hash_strings.push_back(price_data.usd_price());
     hash_strings.push_back(mint_payload.tx_signature());
 
     auto hash = Hashing::hash_strings(hash_strings);
@@ -289,11 +300,22 @@ void events::register_token_solana(const std::vector<std::string> &keys, const s
     uint8_t tier = 0;
     if(!metadata::get_usd_price_from_jupiter(solana_mint_id, price_data))
     {
-        register_payload.set_price_usd(0);
-        register_payload.set_liquidity_usd(0);
-        register_payload.set_tier(2);
-        tier = 2;
-        return;
+        //TODO: set default values or handle error
+        // register_payload.set_price_usd(0);
+        // register_payload.set_liquidity_usd(0);
+        // register_payload.set_tier(2);
+        // tier = 2;
+
+        price_data.set_usd_price(1000000000);
+        price_data.set_liquidity(100000000000000);
+        price_data.set_jupiter_timestamp(0);
+        register_payload.set_price_usd(1000000000);
+        register_payload.set_liquidity_usd(100000000000000);
+        register_payload.set_tier(1);
+        tier = 1;
+        // Set default price_data for failed lookups
+        std::cout << "Failed to get price data from Jupiter for mint id: " << solana_mint_id << std::endl;
+        //return;
     }
     else
     {
@@ -312,6 +334,7 @@ void events::register_token_solana(const std::vector<std::string> &keys, const s
         }
     }
 
+    db_token_prices::store_single(PRICE_DATA_KEY + solana_mint_id, price_data.SerializeAsString());
     register_payload.set_solana_mint_id(solana_mint_id);
 
     // Convert Base58 Solana signature to hex for hash building

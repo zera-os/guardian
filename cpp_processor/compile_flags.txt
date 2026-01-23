@@ -1,0 +1,15 @@
+-xc++
+-std=c++17
+-Isrc
+-Isrc/util
+-Isrc/grpc
+-Isrc/events
+-Isrc/database
+-Isrc/metadata
+-Isrc/payload
+-Isrc/blake3
+-Igenerated
+-IC:\Program Files (x86)\Microsoft Visual Studio\2019\Community\VC\Tools\MSVC\14.29.30133\include
+-IC:\Program Files (x86)\Windows Kits\10\Include\10.0.22621.0\ucrt
+-IC:\Program Files (x86)\Windows Kits\10\Include\10.0.22621.0\shared
+-IC:\Program Files (x86)\Windows Kits\10\Include\10.0.22621.0\um

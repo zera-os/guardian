@@ -13,6 +13,7 @@ inline const std::string WRAPPED_SOL_MINT_ID = "So111111111111111111111111111111
 inline const std::string ZERA_BRIDGE_TOKEN_V1_PROGRAM_ID = "WrapZ8f88HR8waSp7wR8Vgc68z4hKj3p3i2b81oeSxR";
 inline const std::string ZERA_BRIDGE_CORE_PROGRAM_ID = "zera3giq7oM9QJaD6mY1ajGmakv9TZcax5Giky99HD8";
 
+inline const std::string PRICE_DATA_KEY = "price_data";
 inline const std::string SOLANA_BRIDGE_TOKEN = "SOLANA_BRIDGE_TOKEN";
 inline const std::string SOLANA_BRIDGE_GOV = "SOLANA_BRIDGE_GOV";
 inline const std::string ZERA_SMART_CONTRACT_NAME = "bridge_proxy";

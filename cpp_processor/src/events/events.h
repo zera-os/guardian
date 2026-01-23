@@ -14,7 +14,8 @@ enum class EventType
     UPDATE_TOKEN_BRIDGE = 7,
     UPDATE_CORE_BRIDGE = 8,
     UPDATE_GUARDIAN_KEYS = 9,
-    REGISTER_TOKEN = 10
+    REGISTER_TOKEN = 10,
+    GUARDIAN_STATE_UPDATED = 11
 };
 
 struct ZeraToSolana
@@ -97,6 +98,10 @@ inline EventType GetEventType(const std::string &event_type)
     else if(event_type == "REGISTER_TOKEN")
     {
         return EventType::REGISTER_TOKEN;
+    }
+    else if(event_type == "GUARDIAN_STATE_UPDATED")
+    {
+        return EventType::GUARDIAN_STATE_UPDATED;
     }
     else
     {

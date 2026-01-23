@@ -99,6 +99,7 @@ message ZeraContractPayload{
     string uri = 7;
     string solana_authorized_address = 8;
     string tx_signature = 9;
+    string usd_price = 10;
 }
 
 message ZeraMintPayload{
@@ -106,6 +107,7 @@ message ZeraMintPayload{
     string amount = 2;
     string zera_wallet_address = 3;
     string tx_signature = 4;
+    string usd_price = 5;
 }
 message ZeraReleasePayload{
     string zera_contract_id = 1;
@@ -243,4 +245,11 @@ message PriceData {
     uint64 jupiter_block_id = 4;          // Solana slot when Jupiter recorded this (priceBlockId)
     uint64 jupiter_timestamp = 5;         // Jupiter's updatedAt as Unix timestamp (seconds since epoch)
     uint64 expiry_time = 6;               // Unix timestamp when this cache expires (shared across guardians)
+}
+
+message GuardianUpdateState{
+    string guardian_keys = 1;
+    uint32 threshold = 2;
+    uint64 timestamp = 3;
+    string txn_hash = 4;
 }

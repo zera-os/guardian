@@ -9,11 +9,14 @@
 #include "encoding.h"
 #include "metadata_program.h"
 #include <sstream>
+#include <mutex>
 #include "grpc_client.h"
 #include "zera_api.pb.h"
 
 namespace
 {
+    // Mutex to synchronize guardian update processing from both Solana and Zera chains
+    static std::mutex guardian_update_mutex;
     static std::vector<uint8_t> push_u16_le(uint16_t x)
     {
         std::vector<uint8_t> out;
@@ -82,6 +85,95 @@ namespace
             pos = b + end.size();
         }
     }
+
+    void process_guardian_update_solana(const std::vector<std::string> &keys, const std::vector<std::string> &values, const std::string txn_hash, const uint64_t timestamp)
+    {
+        // Lock mutex to prevent race conditions with process_guardian_update_zera
+        std::lock_guard<std::mutex> lock(guardian_update_mutex);
+        
+        zera_guardian::GuardianUpdateState guardian_update_state;
+        std::string key;
+
+        for(int i = 0; i < keys.size(); i++)
+        {
+            if(keys[i] == "guardian_keys")
+            {
+                guardian_update_state.set_guardian_keys(values[i]);
+            }
+            else if(keys[i] == "threshold")
+            {
+                //validate threshold is a number
+                if(!std::all_of(values[i].begin(), values[i].end(), ::isdigit))
+                {
+                    std::cout << "Threshold is not a number" << std::endl;
+                    return;
+                }
+                uint32_t threshold = std::stoi(values[i]);
+                guardian_update_state.set_threshold(threshold);
+            }
+            else if(keys[i] == "timestamp")
+            {
+                key = values[i];
+            }
+            std::cout << keys[i] << ": " << values[i] << std::endl;
+        }
+
+        std::string guardian_state;
+        if(db_guardian_update::get_single(key, guardian_state))
+        {
+            update_guardian_keys(keys, values, txn_hash, timestamp);
+        }
+        else
+        {
+            guardian_update_state.set_timestamp(timestamp);
+            guardian_update_state.set_txn_hash(txn_hash);
+            db_guardian_update::store_single(key, guardian_update_state.SerializeAsString());
+        }
+    }
+
+    void process_guardian_update_zera(const std::vector<std::string> &keys, const std::vector<std::string> &values)
+    {
+        // Lock mutex to prevent race conditions with process_guardian_update_solana
+        std::lock_guard<std::mutex> lock(guardian_update_mutex);
+        
+        std::string key;
+
+        for(int i = 0; i < keys.size(); i++)
+        {
+
+            if(keys[i] == "timestamp")
+            {
+                key = values[i];
+            }
+            std::cout << keys[i] << ": " << values[i] << std::endl;
+        }
+
+        zera_guardian::GuardianUpdateState guardian_update_state;
+        std::string guardian_state;
+        if(db_guardian_update::get_single(key, guardian_state))
+        {
+            guardian_update_state.ParseFromString(guardian_state);
+            std::vector<std::string> guardian_keys;
+            std::vector<std::string> guardian_values;
+
+            guardian_keys.push_back("guardian_keys");
+            guardian_keys.push_back("threshold");
+            guardian_keys.push_back("timestamp");
+            guardian_values.push_back(guardian_update_state.guardian_keys());
+            guardian_values.push_back(std::to_string(guardian_update_state.threshold()));
+            guardian_values.push_back(key);
+
+            update_guardian_keys(guardian_keys, guardian_values, guardian_update_state.txn_hash(), guardian_update_state.timestamp());
+
+            db_guardian_update::remove_single(key);
+        }
+        else
+        {
+            db_guardian_update::store_single(key, guardian_update_state.SerializeAsString());
+        }
+
+        
+    }
 }
 
 void events::process_zera_events(const zera_api::SmartContractEventsResponse *request)
@@ -143,7 +235,13 @@ void events::process_zera_events(const zera_api::SmartContractEventsResponse *re
     else if (event_type == EventType::UPDATE_GUARDIAN_KEYS)
     {
         std::cout << "Updating guardian keys" << std::endl;
-        update_guardian_keys(keys, values, txn_hash, request->timestamp().seconds());
+        process_guardian_update_solana(keys, values, txn_hash, request->timestamp().seconds());
+        //update_guardian_keys(keys, values, txn_hash, request->timestamp().seconds());
+    }
+    else if (event_type == EventType::GUARDIAN_STATE_UPDATED)
+    {
+        process_guardian_update_zera(keys, values);
+        std::cout << "Guardian state updated" << std::endl;
     }
 
     std::cout << "Event data processed" << std::endl;
@@ -186,7 +284,7 @@ void events::update_guardian_keys(const std::vector<std::string> &keys, const st
 
     std::stringstream ss(guardian_keys);
     std::string key;
-    while (std::getline(ss, key, ','))
+    while (std::getline(ss, key, '|'))
     {
         guardian_keys_vector.push_back(key);
     }

@@ -62,6 +62,11 @@ class guardians_payloads_tag
     public:
     static const char *const DB_NAME;
 };
+class guardian_update_tag
+{
+    public:
+    static const char *const DB_NAME;
+};
 
 void open_dbs();
 void close_dbs();
@@ -73,3 +78,4 @@ using db_payloads = db_base<db_payloads_tag>;                  // store ALL Crea
 using db_guardians = db_base<guardians_tag>;                   // store ALL Guardian Keys
 using db_guardians_payloads = db_base<guardians_payloads_tag>; // store ALL Guardian Payloads
 using db_token_prices = db_base<db_token_prices_tag>;          // store token prices
+using db_guardian_update = db_base<guardian_update_tag>;        // store guardian update events
