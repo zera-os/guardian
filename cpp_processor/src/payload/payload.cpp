@@ -96,6 +96,7 @@ namespace
         db_guardians_payloads::store_single(txn_signature, guardian_payload.SerializeAsString());
         db_guardians_payloads::store_single(txn_signature + "_OWN", guardian_payload_response.SerializeAsString());
 
+        std::cout << "signed hash: " << payload.signed_hash() << std::endl;
         std::cout << "Authenticating guardian: " << GuardianConfig::get_public_key_b58() << " for payload: " << txn_signature << std::endl;
         GuardiansClient::AuthenticateGuardian(guardian_payload_response);
     }
@@ -105,6 +106,7 @@ namespace
     {
 
         // store payload with txn_hash as key
+        std::cout << "Storing payload: " << txn_hash << std::endl;
         db_payloads::store_single(txn_hash, payload.SerializeAsString());
 
         // make an index of this payload based on timestamp
@@ -130,6 +132,7 @@ namespace
     {
 
         // store payload with txn_hash as key
+        std::cout << "Storing payload: " << tx_signature << std::endl;
         db_payloads::store_single(tx_signature, payload.SerializeAsString());
 
         // make an index of this payload based on timestamp
@@ -148,6 +151,7 @@ namespace
         //  }
 
         manage_bridge_payload.mutable_bridge_payloads()->insert({tx_signature, timestamp_proto});
+
         db_payloads::store_single(MANAGE_BRIDGE_PAYLOAD_KEY, manage_bridge_payload.SerializeAsString());
     }
 void payload::process_solana_payload(zera_guardian::SolanaPayload &payload, std::vector<uint8_t> &hash, const std::string &txn_hash, const uint64_t timestamp)

@@ -22,7 +22,7 @@ use solana_client::rpc_config::{
     RpcTransactionLogsConfig,
     RpcTransactionConfig,
 };
-use solana_sdk::{commitment_config::CommitmentConfig, pubkey::Pubkey};
+use solana_sdk::{commitment_config::CommitmentConfig, hash::hashv, pubkey::Pubkey, system_program};
 use solana_transaction_status::{UiTransactionEncoding, option_serializer::OptionSerializer};
 
 type LogCallback = extern "C" fn(signature: *const c_char, slot: u64, logs_json: *const c_char);
@@ -103,7 +103,6 @@ fn backfill_if_needed(http_url: &str, program: &Pubkey, state_path: &PathBuf, cb
         .last_signature
         .as_ref()
         .and_then(|s| s.parse().ok());
-    // Pull a single page (up to 1000) before last processed; if none, take most recent few
     let sigs = match client.get_signatures_for_address_with_config(
         program,
         GetConfirmedSignaturesForAddress2Config {
@@ -119,8 +118,62 @@ fn backfill_if_needed(http_url: &str, program: &Pubkey, state_path: &PathBuf, cb
             return;
         }
     };
-    // Process oldest to newest
+    let count = replay_signatures(&client, &sigs, cb, &mut state);
+    if count > 0 {
+        save_state(state_path, &state);
+        println!("[SolSub] Startup backfill: replayed {} events", count);
+    }
+}
+
+fn catchup_missed_events(http_url: &str, program: &Pubkey, state: &mut BridgeState, cb: LogCallback) -> u64 {
+    let until_sig: Option<solana_sdk::signature::Signature> = state
+        .last_signature
+        .as_ref()
+        .and_then(|s| s.parse().ok());
+
+    if until_sig.is_none() {
+        println!("[SolSub] No last signature to catch up from, skipping");
+        return 0;
+    }
+
+    let client = RpcClient::new(http_url.to_string());
+
+    let sigs = match client.get_signatures_for_address_with_config(
+        program,
+        GetConfirmedSignaturesForAddress2Config {
+            before: None,
+            until: until_sig,
+            limit: Some(200),
+            commitment: Some(CommitmentConfig::finalized()),
+        },
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("[SolSub] Catchup get_signatures error: {e}");
+            return 0;
+        }
+    };
+
+    let count = replay_signatures(&client, &sigs, cb, state);
+    if count > 0 {
+        println!("[SolSub] Catchup: replayed {} missed events", count);
+    } else {
+        println!("[SolSub] Catchup: no missed events");
+    }
+    count
+}
+
+fn replay_signatures(
+    client: &RpcClient,
+    sigs: &[solana_client::rpc_response::RpcConfirmedTransactionStatusWithSignature],
+    cb: LogCallback,
+    state: &mut BridgeState,
+) -> u64 {
+    let mut count: u64 = 0;
     for info in sigs.iter().rev() {
+        if info.err.is_some() {
+            continue;
+        }
         if let Ok(sig) = info.signature.parse::<solana_sdk::signature::Signature>() {
             let cfg = RpcTransactionConfig {
                 encoding: Some(UiTransactionEncoding::Json),
@@ -141,10 +194,11 @@ fn backfill_if_needed(http_url: &str, program: &Pubkey, state_path: &PathBuf, cb
                 cb(sig_c.as_ptr(), info.slot, logs_c.as_ptr());
                 state.last_signature = Some(info.signature.clone());
                 state.last_slot = info.slot;
+                count += 1;
             }
         }
     }
-    save_state(state_path, &state);
+    count
 }
 
 static RUNNERS: Lazy<Mutex<HashMap<u32, Runner>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -196,20 +250,63 @@ pub extern "C" fn start_solana_logs_subscription(ws_url: *const c_char, program_
         let mut backoff_ms: u64 = 500;
         let backoff_max: u64 = 30_000;
 
+        let max_idle_secs: u64 = std::env::var("SOLANA_SUB_MAX_IDLE_SECS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1800); // 30 minutes default
+        let heartbeat_interval_secs: u64 = 300; // log every 5 minutes
+
+        let mut reconnect_count: u64 = 0;
+
         loop {
             if stop_clone.load(Ordering::Relaxed) {
                 break;
             }
+
+            reconnect_count += 1;
+            println!("[SolSub] Connecting to WebSocket... (attempt #{})", reconnect_count);
+
             match PubsubClient::logs_subscribe(&ws, filter.clone(), cfg.clone()) {
                 Ok((mut _client, receiver)) => {
-                    // reset backoff on successful subscribe
                     backoff_ms = 500;
+                    let subscribe_time = std::time::Instant::now();
+                    let mut last_event_time = std::time::Instant::now();
+                    let mut last_heartbeat = std::time::Instant::now();
+                    let mut event_count: u64 = 0;
+
+                    println!("[SolSub] ✅ Subscribed successfully (max_idle={}s)", max_idle_secs);
+
                     loop {
                         if stop_clone.load(Ordering::Relaxed) {
                             break;
                         }
+
+                        // Heartbeat log
+                        if last_heartbeat.elapsed() >= Duration::from_secs(heartbeat_interval_secs) {
+                            let idle_secs = last_event_time.elapsed().as_secs();
+                            let uptime_secs = subscribe_time.elapsed().as_secs();
+                            println!(
+                                "[SolSub] 💓 alive for {}m {}s | {} events | last event {}s ago",
+                                uptime_secs / 60, uptime_secs % 60,
+                                event_count, idle_secs
+                            );
+                            last_heartbeat = std::time::Instant::now();
+                        }
+
+                        // Force reconnect if idle too long
+                        if max_idle_secs > 0 && last_event_time.elapsed() >= Duration::from_secs(max_idle_secs) {
+                            eprintln!(
+                                "[SolSub] ⚠️ No events for {}s, forcing reconnect",
+                                last_event_time.elapsed().as_secs()
+                            );
+                            break;
+                        }
+
                         match receiver.recv_timeout(Duration::from_millis(250)) {
                             Ok(msg) => {
+                                event_count += 1;
+                                last_event_time = std::time::Instant::now();
+
                                 let sig_c = CString::new(msg.value.signature.clone()).unwrap_or_else(|_| CString::new("").unwrap());
                                 let logs_json = serde_json::to_string(&msg.value.logs).unwrap_or_else(|_| "[]".to_string());
                                 let logs_c = CString::new(logs_json).unwrap_or_else(|_| CString::new("[]").unwrap());
@@ -225,19 +322,35 @@ pub extern "C" fn start_solana_logs_subscription(ws_url: *const c_char, program_
                             }
                             Err(RecvTimeoutError::Timeout) => continue,
                             Err(err) => {
-                                eprintln!("subscription error: {err}");
-                                break; // resubscribe
+                                eprintln!("[SolSub] ❌ Subscription disconnected: {err}");
+                                break;
                             }
                         }
                     }
+
+                    let uptime = subscribe_time.elapsed().as_secs();
+                    println!(
+                        "[SolSub] Session ended after {}m {}s ({} events)",
+                        uptime / 60, uptime % 60, event_count
+                    );
                 }
                 Err(e) => {
-                    eprintln!("subscribe error: {e}");
+                    eprintln!("[SolSub] ❌ Subscribe failed: {e}");
                 }
             }
+
+            // Catch up on any events missed while disconnected/idle
+            if last_state.last_signature.is_some() {
+                let caught = catchup_missed_events(&http_url, &program, &mut last_state, cb);
+                if caught > 0 {
+                    save_state(&state_path, &last_state);
+                }
+            }
+
             // backoff before retry
             let sleep_ms = backoff_ms;
             backoff_ms = (backoff_ms * 2).min(backoff_max);
+            println!("[SolSub] Reconnecting in {}ms...", sleep_ms);
             let mut slept = 0u64;
             while slept < sleep_ms {
                 if stop_clone.load(Ordering::Relaxed) { break; }
@@ -272,4 +385,114 @@ pub extern "C" fn stop_all_solana_logs_subscriptions() {
     }
 }
 
+/// Check if a Solana account is an Externally Owned Account (EOA/user wallet)
+/// 
+/// On Solana, all user wallets are owned by the System Program.
+/// Program-controlled accounts (PDAs, smart contracts) are owned by their respective programs.
+/// 
+/// Returns:
+/// - true if account is an EOA (owned by System Program) or doesn't exist yet (valid for new wallets)
+/// - false if account is program-controlled or on error
+/// 
+/// # Safety
+/// - `http_url` must be a valid null-terminated C string
+/// - `account_address` must be a valid null-terminated C string containing a base58 Solana address
+#[no_mangle]
+pub extern "C" fn check_solana_account_is_eoa(
+    http_url: *const c_char,
+    account_address: *const c_char,
+) -> bool {
+    if http_url.is_null() || account_address.is_null() {
+        eprintln!("check_solana_account_is_eoa: null pointer argument");
+        return false;
+    }
 
+    let url = unsafe { CStr::from_ptr(http_url) }.to_string_lossy().to_string();
+    let address_str = unsafe { CStr::from_ptr(account_address) }.to_string_lossy().to_string();
+
+    // Parse the account address
+    let pubkey = match address_str.parse::<Pubkey>() {
+        Ok(pk) => pk,
+        Err(e) => {
+            eprintln!("check_solana_account_is_eoa: invalid address '{}': {}", address_str, e);
+            return false;
+        }
+    };
+
+    let client = RpcClient::new_with_commitment(url, CommitmentConfig::confirmed());
+
+    match client.get_account(&pubkey) {
+        Ok(account) => {
+            // Check if the owner is the System Program
+            if account.owner == system_program::ID {
+                println!(
+                    "Account {} is an EOA (owned by System Program)",
+                    address_str
+                );
+                true
+            } else {
+                eprintln!(
+                    "Account {} is NOT an EOA - owned by program: {}",
+                    address_str, account.owner
+                );
+                eprintln!("This is a program-controlled account (PDA or program account)");
+                eprintln!("Funds sent here may be permanently lost if the program cannot release them");
+                false
+            }
+        }
+        Err(e) => {
+            // Check if the error is because the account doesn't exist
+            let err_str = e.to_string();
+            if err_str.contains("AccountNotFound") || err_str.contains("could not find account") {
+                // Account doesn't exist on-chain yet - this is valid for a new EOA
+                // New wallets don't have an account until they receive their first transaction
+                // A non-existent account cannot be a program account, so it's safe to treat as EOA
+                println!(
+                    "Account {} does not exist on-chain (valid for new EOA)",
+                    address_str
+                );
+                true
+            } else {
+                eprintln!(
+                    "check_solana_account_is_eoa: RPC error for '{}': {}",
+                    address_str, e
+                );
+                // On error, return false to be safe - better to reject than risk fund loss
+                false
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn derive_wrapped_mint_id(
+    contract_id: *const c_char,
+    out_buf: *mut c_char,
+    out_buf_len: usize,
+) -> bool {
+    if contract_id.is_null() || out_buf.is_null() || out_buf_len == 0 {
+        return false;
+    }
+
+    let contract_id_str = unsafe { CStr::from_ptr(contract_id) }.to_string_lossy();
+
+    let token_bridge_program_id: Pubkey = std::env::var("TOKEN_PROGRAM_ID")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| "WrapZ8f88HR8waSp7wR8Vgc68z4hKj3p3i2b81oeSxR".parse().unwrap());
+
+    let contract_id_hash = hashv(&[contract_id_str.as_bytes()]).to_bytes();
+    let (wrapped_mint, _) =
+        Pubkey::find_program_address(&[b"mint", &contract_id_hash], &token_bridge_program_id);
+
+    let mint_str = wrapped_mint.to_string();
+    if mint_str.len() + 1 > out_buf_len {
+        return false;
+    }
+
+    let c_str = CString::new(mint_str).unwrap();
+    unsafe {
+        std::ptr::copy_nonoverlapping(c_str.as_ptr(), out_buf, c_str.as_bytes_with_nul().len());
+    }
+    true
+}

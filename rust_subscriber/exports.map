@@ -1,0 +1,7 @@
+{
+  global:
+    start_solana_logs_subscription;
+    stop_solana_logs_subscription;
+    stop_all_solana_logs_subscriptions;
+  local: *;
+};

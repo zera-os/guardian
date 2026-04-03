@@ -26,6 +26,7 @@
 #include "const.h"
 #include "metadata_program.h"
 #include "guardian.pb.h"
+#include "subscription_health.h"
 
 #include "google/protobuf/util/time_util.h"
 
@@ -67,6 +68,7 @@ void send_sc_request()
     signatures::sign_activity_request(request, key_pair);
 
     client.ActivityRequest(request);
+
 }
 
 void RunGrpcService()
@@ -103,23 +105,24 @@ void config_program()
     zera_guardian::AllGuardianAuth all_guardian_auth;
     zera_guardian::GuardianAuth *auth = all_guardian_auth.add_guardians();
 
+    //MAINNET GUARDIANS
     auth->set_zera_key("A_c_C68BgMJks69fsn5yr4cKNnYuw9yztW3vBNyk4hCyr3iE");
     auth->set_solana_key("C68BgMJks69fsn5yr4cKNnYuw9yztW3vBNyk4hCyr3iE");
-    auth->set_host("157.245.0.47");
+    auth->set_host("64.23.237.183");
     auth->set_port("50055");
 
     zera_guardian::GuardianAuth *auth1 = all_guardian_auth.add_guardians();
 
     auth1->set_zera_key("A_c_B1NgczXgVbJjJLUdbHkQ5xe6fxnzvzQk7MP7o6JqK3dp");
     auth1->set_solana_key("B1NgczXgVbJjJLUdbHkQ5xe6fxnzvzQk7MP7o6JqK3dp");
-    auth1->set_host("64.23.138.122");
+    auth1->set_host("194.182.188.19");
     auth1->set_port("50055");
 
     zera_guardian::GuardianAuth *auth2 = all_guardian_auth.add_guardians();
 
     auth2->set_zera_key("A_c_9aZ6ZymbUETdA9neSnLjvjj9iD8SqHfKo8L9QFtv1PGJ");
     auth2->set_solana_key("9aZ6ZymbUETdA9neSnLjvjj9iD8SqHfKo8L9QFtv1PGJ");
-    auth2->set_host("192.168.1.80");
+    auth2->set_host("194.182.163.71");
     auth2->set_port("50055");
 
     all_guardian_auth.set_threshold(2);
@@ -135,6 +138,18 @@ void config_program()
     GuardianConfig::set_guardian_index(0);
 
     send_sc_request();
+
+    std::string sol_contract_id = "$sol-SOL+000000";
+    std::string usdc_contract_id = "$sol-USDC+000000";
+    std::string zra_contract_id = "$ZRA+0000";
+    std::string wrapped_sol_mint = Hashing::derive_wrapped_mint(zra_contract_id);
+    std::string sol_mint_id = "So11111111111111111111111111111111111111111";
+    std::string usdc_mint_id = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    db_mint_info::store_single(sol_contract_id, sol_mint_id);
+    db_mint_info::store_single(usdc_contract_id, usdc_mint_id);
+    db_mint_info::store_single(zra_contract_id, wrapped_sol_mint);
+
+    std::cout << "ZRA Contract ID: " << zra_contract_id << " - Wrapped Mint: " << wrapped_sol_mint << std::endl;
 }
 
 extern "C" void on_log_callback(const char *signature, uint64_t slot, const char *logs_json)
@@ -167,7 +182,7 @@ int main()
     else{
         auto search_time = std::atoi(zera_search_time);
         zera_api::SmartContractEventsSearchRequest request;
-        request.set_smart_contract_id("bridge_proxy_1");
+        request.set_smart_contract_id("zera_bridge_proxy_1");
         request.mutable_search_start()->set_seconds(search_time);
         GrpcClient::SmartContractEventsSearchRequest(request);
     }
@@ -219,9 +234,39 @@ int main()
     }
     std::cout << "Subscription started (id=" << sub_id << ") for program " << program_id << std::endl;
 
+    const uint64_t zera_max_idle = SubscriptionHealth::max_zera_idle_secs();
+    const uint64_t heartbeat_interval = 300; // 5 minutes
+    auto last_heartbeat = std::chrono::steady_clock::now();
+
+    std::cout << "[Health] Zera re-subscribe threshold: " << zera_max_idle << "s" << std::endl;
+
     while (!g_should_stop.load())
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+
+        auto now = std::chrono::steady_clock::now();
+        uint64_t since_heartbeat = std::chrono::duration_cast<std::chrono::seconds>(now - last_heartbeat).count();
+
+        if (since_heartbeat >= heartbeat_interval)
+        {
+            auto &health = SubscriptionHealth::instance();
+            std::cout << "[Health] 💓 Zera: " << health.zera_event_count() << " events, idle "
+                      << health.zera_idle_seconds() << "s, resubscribes: " << health.zera_resubscribe_count()
+                      << " | Solana: " << health.solana_event_count() << " events, idle "
+                      << health.solana_idle_seconds() << "s" << std::endl;
+            last_heartbeat = now;
+        }
+
+        uint64_t zera_idle = SubscriptionHealth::instance().zera_idle_seconds();
+        if (zera_max_idle > 0 && zera_idle >= zera_max_idle)
+        {
+            std::cout << "[Health] ⚠️ Zera idle for " << zera_idle
+                      << "s (threshold " << zera_max_idle << "s), re-subscribing..." << std::endl;
+            send_sc_request();
+            SubscriptionHealth::instance().record_zera_event();
+            SubscriptionHealth::instance().record_zera_resubscribe();
+            std::cout << "[Health] ✅ Zera re-subscribe request sent" << std::endl;
+        }
     }
 
     stop(sub_id);

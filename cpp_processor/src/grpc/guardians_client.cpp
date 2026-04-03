@@ -9,35 +9,18 @@
 #include "encoding.h"
 #include "payload.h"
 #include "hashing.h"
+#include "payload_mutex.h"
 #include <algorithm>
 #include <thread>
-#include <mutex>
-#include <unordered_map>
+#include <map>
 
 namespace
 {
-    // Mutex map to protect concurrent modifications to the same payload
-    static std::mutex map_mutex;
-    static std::unordered_map<std::string, std::shared_ptr<std::mutex>> payload_mutexes;
-    
-    std::shared_ptr<std::mutex> get_payload_mutex(const std::string& payload_hash)
-    {
-        std::lock_guard<std::mutex> lock(map_mutex);
-        auto it = payload_mutexes.find(payload_hash);
-        if(it == payload_mutexes.end())
-        {
-            auto new_mutex = std::make_shared<std::mutex>();
-            payload_mutexes[payload_hash] = new_mutex;
-            return new_mutex;
-        }
-        return it->second;
-    }
-
     void process_response(const zera_guardian::GuardianPayloadResponse& response)
     {
-        // Acquire payload-specific mutex to prevent concurrent modifications
-        auto payload_mutex = get_payload_mutex(response.payload_hash());
-        std::lock_guard<std::mutex> lock(*payload_mutex);
+        // Acquire SHARED payload-specific mutex (same mutex used by guardians_service.cpp)
+        auto pmutex = payload_mutex::get_payload_mutex(response.txn_hash());
+        std::lock_guard<std::mutex> lock(*pmutex);
         
         // Load the main GuardianPayload (with repeated guardians field)
         std::string guardian_payload_string;
@@ -92,7 +75,7 @@ namespace
         // Check if this guardian already confirmed
         bool already_confirmed = false;
         for(auto& guardian : guardian_payload.guardians()){
-            if(guardian.zera_key() == response.zera_key() && guardian.solana_key() == response.solana_key())
+            if(guardian.zera_key() == response.zera_key())
             {
                 already_confirmed = true;
                 break;
@@ -109,14 +92,20 @@ namespace
             
             std::cout << "Added verified confirmation from guardian: " << response.zera_key() << std::endl;
         }
-        // Mutex released here automatically when lock_guard goes out of scope
 
-        // Check if we've reached threshold
+        // Check if we've reached threshold (still inside mutex)
         if(guardian_payload.guardians().size() >= GuardianConfig::get_threshold()){
+            // Deduplicate guardians by zera_key before building final payload
+            std::map<std::string, zera_guardian::GuardianPayloadResponse> unique_guardians;
+            for(auto& guardian : guardian_payload.guardians()){
+                if(unique_guardians.find(guardian.zera_key()) == unique_guardians.end()){
+                    unique_guardians[guardian.zera_key()] = guardian;
+                }
+            }
+
             std::vector<zera_guardian::GuardianPayloadResponse> guardian_responses;
             int threshold = GuardianConfig::get_threshold();
-
-            for(auto& guardian : guardian_payload.guardians()){
+            for(auto& [key, guardian] : unique_guardians){
                 guardian_responses.push_back(guardian);
             }
             
@@ -131,38 +120,35 @@ namespace
                 zera_guardian::SolanaPayload solana_payload;
                 solana_payload.CopyFrom(guardian_payload.solana_payload());
                 solana_payload.set_signed_hash(response.payload_hash());
-                solana_payload.mutable_timestamp()->set_seconds(guardian_payload.timestamp().seconds());
-                
+                // Timestamp already correct from CopyFrom (consensus timestamp for register flows)
+                solana_payload.clear_signatures();
+                solana_payload.clear_public_keys();
                 int x = 0;
                 for(auto& guardian : guardian_responses){
                     solana_payload.add_signatures(guardian.signature());
                     solana_payload.add_public_keys(guardian.solana_key());
                     x++;
-                    if(x >= threshold){
-                        break;
-                    }
+                    if(x >= threshold){ break; }
                 }
-
                 payload::store_payload(response.txn_hash(), solana_payload);
             }
             else if(guardian_payload.has_zera_payload()){
                 zera_guardian::ZeraPayload zera_payload;
                 zera_payload.CopyFrom(guardian_payload.zera_payload());
                 zera_payload.set_signed_hash(response.payload_hash());
-
+                zera_payload.clear_signatures();
+                zera_payload.clear_public_keys();
                 int x = 0;
                 for(auto& guardian : guardian_responses){
                     zera_payload.add_signatures(guardian.signature());
                     zera_payload.add_public_keys(guardian.zera_key());
                     x++;
-                    if(x >= threshold){
-                        break;
-                    }
+                    if(x >= threshold){ break; }
                 }
                 payload::store_payload(response.txn_hash(), zera_payload);
             }
         }
-    }
+    }  // mutex released here
 }
 void GuardiansClient::AuthenticateGuardian(const zera_guardian::GuardianPayloadResponse& my_response)
 {
@@ -212,6 +198,7 @@ void GuardiansClient::AuthenticateGuardian(const zera_guardian::GuardianPayloadR
         }
 
         grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
         zera_guardian::GuardianPayloadResponse response;
         
         std::shared_ptr<grpc::Channel> channel = grpc::CreateChannel(
@@ -300,6 +287,7 @@ void GuardiansClient::AuthenticateGuardian(const zera_guardian::GuardianPayloadR
                     
                     // Try to contact guardian again
                     grpc::ClientContext context;
+                    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
                     zera_guardian::GuardianPayloadResponse response;
                     
                     std::shared_ptr<grpc::Channel> channel = grpc::CreateChannel(
@@ -386,6 +374,7 @@ void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::Guardia
         }
 
         grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
         zera_guardian::PriceDataRequest price_request;
         zera_guardian::PriceDataResponse price_response;
         
@@ -486,11 +475,6 @@ void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::Guardia
     updated_solana_payload.set_signed_hash(consensus_hash_hex);
     updated_solana_payload.mutable_timestamp()->set_seconds(consensus_price.jupiter_timestamp());
     
-    // Update guardian payload
-    guardian_payload.mutable_solana_payload()->CopyFrom(updated_solana_payload);
-    guardian_payload.set_payload_hash(consensus_hash_hex);
-    guardian_payload.clear_guardians();
-    
     // Create our response with consensus data
     zera_guardian::GuardianPayloadResponse my_consensus_response;
     my_consensus_response.set_zera_key(GuardianConfig::get_public_key_b58());
@@ -500,13 +484,41 @@ void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::Guardia
     my_consensus_response.set_txn_hash(my_response.txn_hash());
     my_consensus_response.mutable_price_data()->CopyFrom(consensus_price);
     
-    // Add our own signature
-    guardian_payload.add_guardians()->CopyFrom(my_consensus_response);
-    
-    // Save updated payload and price
-    db_guardians_payloads::store_single(my_response.txn_hash(), guardian_payload.SerializeAsString());
-    db_guardians_payloads::store_single(my_response.txn_hash() + "_OWN", my_consensus_response.SerializeAsString());
-    db_guardians_payloads::store_single(my_response.txn_hash() + "_PRICE", consensus_price.SerializeAsString());
+    // Update guardian payload under shared mutex to prevent races with service handler
+    {
+        auto pmutex = payload_mutex::get_payload_mutex(my_response.txn_hash());
+        std::lock_guard<std::mutex> lock(*pmutex);
+        
+        // Reload payload from DB to get latest state (service may have modified it)
+        std::string fresh_payload_string;
+        zera_guardian::GuardianPayload fresh_payload;
+        if(db_guardians_payloads::get_single(my_response.txn_hash(), fresh_payload_string) &&
+           fresh_payload.ParseFromString(fresh_payload_string))
+        {
+            guardian_payload.CopyFrom(fresh_payload);
+        }
+        
+        // Update with consensus data
+        guardian_payload.mutable_solana_payload()->CopyFrom(updated_solana_payload);
+        guardian_payload.set_payload_hash(consensus_hash_hex);
+        guardian_payload.mutable_timestamp()->set_seconds(consensus_price.jupiter_timestamp());
+        guardian_payload.clear_guardians();
+        
+        // Add our own signature
+        guardian_payload.add_guardians()->CopyFrom(my_consensus_response);
+        
+        // Save updated payload and price
+        db_guardians_payloads::store_single(my_response.txn_hash(), guardian_payload.SerializeAsString());
+        db_guardians_payloads::store_single(my_response.txn_hash() + "_OWN", my_consensus_response.SerializeAsString());
+        db_guardians_payloads::store_single(my_response.txn_hash() + "_PRICE", consensus_price.SerializeAsString());
+
+        // Store consensus price in token prices DB so that subsequent wrap/mint flows
+        // all read the same agreed-upon price (instead of each guardian's own Jupiter lookup)
+        std::string consensus_mint_id = guardian_payload.solana_payload().register_payload().solana_mint_id();
+        db_token_prices::store_single(PRICE_DATA_KEY + consensus_mint_id, consensus_price.SerializeAsString());
+        std::cout << "📊 Stored consensus price in token_prices DB for mint: " << consensus_mint_id 
+                  << " (price: " << consensus_price.usd_price() << ", block_id: " << consensus_price.jupiter_block_id() << ")" << std::endl;
+    }
     
     // Now request signatures from all reachable guardians
     zera_guardian::GuardianPayloadRequest sign_request;
@@ -521,6 +533,7 @@ void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::Guardia
     for(auto& guardian : reachable_guardians)
     {
         grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
         zera_guardian::GuardianPayloadResponse response;
         
         std::shared_ptr<grpc::Channel> channel = grpc::CreateChannel(
@@ -559,7 +572,15 @@ void GuardiansClient::AuthenticateGuardianWithPrice(const zera_guardian::Guardia
     if(db_guardians_payloads::get_single(my_response.txn_hash(), final_payload_string) && 
        final_payload.ParseFromString(final_payload_string))
     {
-        std::cout << "✅ PHASE 2 COMPLETE: " << final_payload.guardians().size() << "/" 
-                  << GuardianConfig::get_threshold() << " signatures collected" << std::endl;
+        if(final_payload.guardians().size() >= GuardianConfig::get_threshold())
+        {
+            std::cout << "✅ PHASE 2 COMPLETE: " << final_payload.guardians().size() << "/" 
+                      << GuardianConfig::get_threshold() << " signatures collected - threshold reached!" << std::endl;
+        }
+        else
+        {
+            std::cout << "⚠️ PHASE 2 FINISHED: " << final_payload.guardians().size() << "/" 
+                      << GuardianConfig::get_threshold() << " signatures collected - threshold NOT reached" << std::endl;
+        }
     }
 }

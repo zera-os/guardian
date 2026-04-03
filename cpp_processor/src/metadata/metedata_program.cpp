@@ -325,7 +325,15 @@ bool metadata::get_usd_price_from_jupiter(const std::string &mint_id, zera_guard
 // Get full price data with caching - stores/retrieves from RocksDB
 bool metadata::get_price_data(const std::string &mint_id, zera_guardian::PriceData &price_data)
 {
-    // 1. Check RocksDB cache first
+    // Correct native SOL address if needed (system program vs wrapped SOL)
+    std::string query_mint = mint_id;
+    if (mint_id == "So11111111111111111111111111111111111111111")
+    {
+        query_mint = "So11111111111111111111111111111111111111112";
+        std::cout << "Corrected native SOL address to wrapped SOL for Jupiter lookup\n";
+    }
+
+    // 1. Check RocksDB cache first (local Jupiter API cache, separate from consensus price)
     std::string cached_data;
     if (db_token_prices::get_single(mint_id, cached_data))
     {
@@ -345,9 +353,10 @@ bool metadata::get_price_data(const std::string &mint_id, zera_guardian::PriceDa
     }
 
     // 2. Cache miss or expired - fetch from Jupiter
-    std::string jupiter_url = "https://api.jup.ag/tokens/v2/search?query=" + mint_id;
+    // Always use the search API, but with the corrected mint address for native SOL
+    std::string jupiter_url = "https://api.jup.ag/tokens/v2/search?query=" + query_mint;
     
-    std::cout << "Querying Jupiter API for mint: " << mint_id << "\n";
+    std::cout << "Querying Jupiter API for mint: " << query_mint << "\n";
     
     // Make HTTP GET request
     CURL *curl = curl_easy_init();
@@ -395,16 +404,18 @@ bool metadata::get_price_data(const std::string &mint_id, zera_guardian::PriceDa
     {
         json j = json::parse(response);
         
+        json token_data;
+        
+        // Search API format: array of tokens
         if (!j.is_array() || j.empty())
         {
-            std::cerr << "No tokens found for mint: " << mint_id << "\n";
+            std::cerr << "No tokens found for mint: " << query_mint << "\n";
             return false;
         }
+        token_data = j[0];
         
-        auto token_data = j[0];
-        
-        // Verify it's the correct mint
-        if (!token_data.contains("id") || token_data["id"].get<std::string>() != mint_id)
+        // Verify it's the correct mint (compare against query_mint, not mint_id, for native SOL)
+        if (!token_data.contains("id") || token_data["id"].get<std::string>() != query_mint)
         {
             std::cerr << "Returned token ID doesn't match requested mint\n";
             return false;
@@ -413,9 +424,20 @@ bool metadata::get_price_data(const std::string &mint_id, zera_guardian::PriceDa
         // Extract and populate PriceData
         price_data.set_mint_address(mint_id);
         
-        if (token_data.contains("usdPrice") && !token_data["usdPrice"].is_null())
+        // Price can be in "usdPrice" (search API) or "price" (price API)
+        double price_value = 0.0;
+        if (token_data.contains("price") && !token_data["price"].is_null())
         {
-            uint64_t usd_price_uint = static_cast<uint64_t>(token_data["usdPrice"].get<double>() * USD_MULTIPLIER);
+            price_value = token_data["price"].get<double>();
+        }
+        else if (token_data.contains("usdPrice") && !token_data["usdPrice"].is_null())
+        {
+            price_value = token_data["usdPrice"].get<double>();
+        }
+        
+        if (price_value > 0)
+        {
+            uint64_t usd_price_uint = static_cast<uint64_t>(price_value * USD_MULTIPLIER);
             if(usd_price_uint <= 0)
             {
                 std::cerr << "Token value is less than 0.000000001 " << mint_id << "\n";
@@ -467,9 +489,13 @@ bool metadata::get_price_data(const std::string &mint_id, zera_guardian::PriceDa
             ss >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
             if (!ss.fail())
             {
-                // Convert to Unix timestamp (seconds since epoch)
-                std::time_t epoch_time = timegm(&tm);  // Use timegm for UTC
+                std::time_t epoch_time = timegm(&tm);
                 price_data.set_jupiter_timestamp(static_cast<uint64_t>(epoch_time));
+            }
+            else
+            {
+                std::cerr << "Failed to parse Jupiter timestamp: " << iso_timestamp << "\n";
+                return false;
             }
         }
         else
@@ -481,13 +507,13 @@ bool metadata::get_price_data(const std::string &mint_id, zera_guardian::PriceDa
         uint64_t expiry = price_data.jupiter_timestamp() + PRICE_CACHE_TTL_SECONDS;
         price_data.set_expiry_time(expiry);
         
-        // 3. Store in RocksDB cache
+        // 3. Store in local Jupiter API cache (NOT the consensus price key)
         std::string serialized;
         price_data.SerializeToString(&serialized);
         db_token_prices::store_single(mint_id, serialized);
         
         std::cout << "Jupiter Price (" << token_data.value("symbol", "?") << "): $" 
-                  << std::fixed << std::setprecision(8) << price_data.usd_price() 
+                  << std::fixed << std::setprecision(8) << (price_data.usd_price() / static_cast<double>(USD_MULTIPLIER))
                   << " (cached until " << expiry << ")\n";
     }
     catch (const std::exception &e)

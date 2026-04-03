@@ -3,30 +3,12 @@
 #include "signatures.h"
 #include <algorithm>
 #include <map>
-#include <mutex>
-#include <unordered_map>
 #include "guardian_config.h"
 #include "payload.h"
-
-namespace
-{
-    // Mutex map to protect concurrent modifications to the same payload
-    static std::mutex map_mutex;
-    static std::unordered_map<std::string, std::shared_ptr<std::mutex>> payload_mutexes;
-    
-    std::shared_ptr<std::mutex> get_payload_mutex(const std::string& payload_hash)
-    {
-        std::lock_guard<std::mutex> lock(map_mutex);
-        auto it = payload_mutexes.find(payload_hash);
-        if(it == payload_mutexes.end())
-        {
-            auto new_mutex = std::make_shared<std::mutex>();
-            payload_mutexes[payload_hash] = new_mutex;
-            return new_mutex;
-        }
-        return it->second;
-    }
-}
+#include "payload_mutex.h"
+#include "hashing.h"
+#include "encoding.h"
+#include "const.h"
 
 grpc::Status GuardianImpl::AuthenticateGuardian(grpc::ServerContext *context, const zera_guardian::GuardianPayloadRequest *request, zera_guardian::GuardianPayloadResponse *response)
 {
@@ -86,52 +68,94 @@ grpc::Status GuardianImpl::AuthenticateGuardian(grpc::ServerContext *context, co
     //Copy my own payload to the response
     response->CopyFrom(guardian_payload_own);
 
-    // If we have stored price data, include it in the response for consensus
-    // This allows other guardians to select the price with lowest jupiter_block_id
-    std::string stored_price_string;
-    zera_guardian::PriceData stored_price;
-    if(db_guardians_payloads::get_single(request->txn_hash() + "_PRICE", stored_price_string) &&
-       stored_price.ParseFromString(stored_price_string))
+    // If request has consensus price data AND this is a register payload,
+    // adopt the consensus price, recompute hash, re-sign, and return updated response
+    if(request->has_price_data() && guardian_payload.has_solana_payload() && 
+       guardian_payload.solana_payload().has_register_payload())
     {
-        // If request has price data, compare and potentially update our stored price
-        if(request->has_price_data())
+        const auto& consensus_price = request->price_data();
+        auto register_payload = guardian_payload.solana_payload().register_payload();
+        
+        // Determine tier based on consensus liquidity
+        int32_t tier = 1;
+        if(consensus_price.liquidity() < minimum_liquidity)
         {
-            const auto& incoming_price = request->price_data();
-            // Select price with lowest jupiter_block_id (earliest observation)
-            // If block_ids are equal, use lowest timestamp as tiebreaker
-            if(incoming_price.jupiter_block_id() < stored_price.jupiter_block_id() ||
-               (incoming_price.jupiter_block_id() == stored_price.jupiter_block_id() && 
-                incoming_price.jupiter_timestamp() < stored_price.jupiter_timestamp()))
-            {
-                std::cout << "📊 Updating stored price with earlier price from " << request->zera_key() 
-                          << " (block_id: " << incoming_price.jupiter_block_id() << " vs " 
-                          << stored_price.jupiter_block_id() << ")" << std::endl;
-                stored_price.CopyFrom(incoming_price);
-                db_guardians_payloads::store_single(request->txn_hash() + "_PRICE", stored_price.SerializeAsString());
-            }
+            tier = 0;
         }
-        // Always include our (potentially updated) price in the response
-        response->mutable_price_data()->CopyFrom(stored_price);
-        std::cout << "📊 Including price data in response (block_id: " << stored_price.jupiter_block_id() << ")" << std::endl;
+
+        // Recompute hash with consensus price
+        auto consensus_hash = Hashing::build_register_token_hash(
+            register_payload.solana_mint_id(),
+            consensus_price.usd_price(),
+            consensus_price.liquidity(),
+            tier,
+            register_payload.tx_signature(),
+            consensus_price.jupiter_timestamp()
+        );
+        auto consensus_hash_hex = to_hex(consensus_hash);
+
+        // Re-sign with our key
+        auto my_signature = signatures::sign_hash(consensus_hash, GuardianConfig::get_key_pair());
+        std::string my_signature_b58 = base58_encode(my_signature);
+
+        std::cout << "📊 Adopted consensus price (block_id: " << consensus_price.jupiter_block_id()
+                  << ", price: " << consensus_price.usd_price() << ") - re-signed hash: " << consensus_hash_hex << std::endl;
+
+        // Update our stored payload with consensus data
+        zera_guardian::SolanaPayload updated_solana_payload;
+        updated_solana_payload.CopyFrom(guardian_payload.solana_payload());
+        updated_solana_payload.mutable_register_payload()->set_price_usd(consensus_price.usd_price());
+        updated_solana_payload.mutable_register_payload()->set_liquidity_usd(consensus_price.liquidity());
+        updated_solana_payload.mutable_register_payload()->set_tier(tier);
+        updated_solana_payload.set_signed_hash(consensus_hash_hex);
+        updated_solana_payload.mutable_timestamp()->set_seconds(consensus_price.jupiter_timestamp());
+        updated_solana_payload.clear_signatures();
+        updated_solana_payload.add_signatures(my_signature_b58);
+        updated_solana_payload.clear_public_keys();
+        updated_solana_payload.add_public_keys(GuardianConfig::get_solana_public_key_b58());
+
+        // Update our own response
+        guardian_payload_own.set_payload_hash(consensus_hash_hex);
+        guardian_payload_own.set_signature(my_signature_b58);
+        guardian_payload_own.mutable_price_data()->CopyFrom(consensus_price);
+
+        // Update stored payload
+        guardian_payload.mutable_solana_payload()->CopyFrom(updated_solana_payload);
+        guardian_payload.set_payload_hash(consensus_hash_hex);
+        guardian_payload.mutable_timestamp()->set_seconds(consensus_price.jupiter_timestamp());
+        guardian_payload.clear_guardians();
+        guardian_payload.add_guardians()->CopyFrom(guardian_payload_own);
+
+        db_guardians_payloads::store_single(request->txn_hash(), guardian_payload.SerializeAsString());
+        db_guardians_payloads::store_single(request->txn_hash() + "_OWN", guardian_payload_own.SerializeAsString());
+        db_guardians_payloads::store_single(request->txn_hash() + "_PRICE", consensus_price.SerializeAsString());
+        
+        // Store consensus price in token prices DB for wrap/mint flows
+        db_token_prices::store_single(PRICE_DATA_KEY + register_payload.solana_mint_id(), consensus_price.SerializeAsString());
+
+        // Return our updated response
+        response->CopyFrom(guardian_payload_own);
     }
-    else if(request->has_price_data())
+    else
     {
-        // We don't have stored price but request has one - store it and include in response
-        std::cout << "📊 Storing price data from " << request->zera_key() << " (block_id: " 
-                  << request->price_data().jupiter_block_id() << ")" << std::endl;
-        stored_price.CopyFrom(request->price_data());
-        db_guardians_payloads::store_single(request->txn_hash() + "_PRICE", stored_price.SerializeAsString());
-        response->mutable_price_data()->CopyFrom(stored_price);
+        // No consensus price - just include stored price data if available
+        std::string stored_price_string;
+        zera_guardian::PriceData stored_price;
+        if(db_guardians_payloads::get_single(request->txn_hash() + "_PRICE", stored_price_string) &&
+           stored_price.ParseFromString(stored_price_string))
+        {
+            response->mutable_price_data()->CopyFrom(stored_price);
+        }
     }
 
     if(db_payloads::exist(request->payload_hash())){
         return grpc::Status::OK;
     }
 
-    // Acquire payload-specific mutex to prevent concurrent modifications
+    // Acquire SHARED payload-specific mutex (same mutex used by guardians_client.cpp)
     {
-        auto payload_mutex = get_payload_mutex(request->payload_hash());
-        std::lock_guard<std::mutex> lock(*payload_mutex);
+        auto pmutex = payload_mutex::get_payload_mutex(request->txn_hash());
+        std::lock_guard<std::mutex> lock(*pmutex);
         // Reload payload inside the lock to get latest state
         if(!db_guardians_payloads::get_single(request->txn_hash(), guardian_payload_string) || 
            !guardian_payload.ParseFromString(guardian_payload_string))
@@ -192,34 +216,32 @@ grpc::Status GuardianImpl::AuthenticateGuardian(grpc::ServerContext *context, co
             return a.zera_key() < b.zera_key();
         });
         if(request->is_solana()){
-
             zera_guardian::SolanaPayload solana_payload;
             solana_payload.CopyFrom(final_check_payload.solana_payload());
             solana_payload.set_signed_hash(request->payload_hash());
+            solana_payload.clear_signatures();
+            solana_payload.clear_public_keys();
             int x = 0;
             for(auto& guardian : guardian_responses){
                 solana_payload.add_signatures(guardian.signature());
                 solana_payload.add_public_keys(guardian.solana_key());
                 x++;
-                if(x >= threshold){
-                    break;
-                }
+                if(x >= threshold){ break; }
             }
             payload::store_payload(request->txn_hash(), solana_payload);
-
         }
         else{
             zera_guardian::ZeraPayload zera_payload;
             zera_payload.CopyFrom(final_check_payload.zera_payload());
             zera_payload.set_signed_hash(request->payload_hash());
+            zera_payload.clear_signatures();
+            zera_payload.clear_public_keys();
             int x = 0;
             for(auto& guardian : guardian_responses){
                 zera_payload.add_signatures(guardian.signature());
                 zera_payload.add_public_keys(guardian.zera_key());
                 x++;
-                if(x >= threshold){
-                    break;
-                }
+                if(x >= threshold){ break; }
             }
             payload::store_payload(request->txn_hash(), zera_payload);
         }
@@ -272,4 +294,30 @@ grpc::Status GuardianImpl::GetPriceData(grpc::ServerContext *context, const zera
         std::cerr << "💥 UNKNOWN EXCEPTION in GetPriceData" << std::endl;
         return grpc::Status(grpc::StatusCode::INTERNAL, "Unknown exception");
     }
+}
+
+grpc::Status GuardianImpl::GetMintInfo(grpc::ServerContext *context, const zera_guardian::GetMintInfoRequest *request, zera_guardian::GetMintInfoResponse *response)
+{
+    if(request->contract_ids().empty()){
+        std::vector<std::string> contract_ids;
+        std::vector<std::string> mint_addresses;
+        db_mint_info::get_all_data(contract_ids, mint_addresses);
+        for(int i = 0; i < contract_ids.size(); i++){
+            zera_guardian::MintInfo mint_info;
+            mint_info.set_contract_id(contract_ids[i]);
+            mint_info.set_mint_address(mint_addresses[i]);
+            response->add_mint_infos()->CopyFrom(mint_info);
+        }
+    }
+    for(auto& contract_id : request->contract_ids()){
+        std::string mint_address;
+        if(db_mint_info::get_single(contract_id, mint_address)){
+            zera_guardian::MintInfo mint_info;
+            mint_info.set_contract_id(contract_id);
+            mint_info.set_mint_address(mint_address);
+            response->add_mint_infos()->CopyFrom(mint_info);
+        }
+    }
+    
+    return grpc::Status::OK;
 }

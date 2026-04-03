@@ -12,6 +12,8 @@
 #include "const.h"
 #include <cstring>
 
+extern "C" bool derive_wrapped_mint_id(const char*, char*, size_t);
+
 enum class Blake3HashLength
 {
     Bits_256 = 32,   // 256 bits = 32 bytes
@@ -182,6 +184,17 @@ namespace Hashing
         return sha256_hash(input);
     }
 
+    static std::string derive_wrapped_mint(const std::string& contract_id)
+    {
+        char buf[64] = {};
+        if (!derive_wrapped_mint_id(contract_id.c_str(), buf, sizeof(buf)))
+        {
+            std::cerr << "derive_wrapped_mint_id FFI call failed for: " << contract_id << std::endl;
+            return "";
+        }
+        return std::string(buf);
+    }
+
     static std::vector<uint8_t> sha512_hash(const std::vector<uint8_t> &input)
     {
         // Buffer for the hash result
@@ -252,7 +265,7 @@ namespace Hashing
         {
             hash_string += strings[i];
         }
-
+        std::cout << "Hash string: " << hash_string << std::endl;
         return sha256_hash(hash_string);
     }
 
@@ -501,8 +514,34 @@ namespace Hashing
         append_u32_be(preimage, event_index_be);
         preimage.insert(preimage.end(), program_id.begin(), program_id.end());
         preimage.insert(preimage.end(), payload.begin(), payload.end());
-    
-        return sha2_256_hash(preimage); // exactly what the program expects as message
+
+        std::cout << "=== MINT WRAPPED HASH DEBUG (action=3) ===" << std::endl;
+        std::cout << "  version: " << (int)version << std::endl;
+        std::cout << "  domain: " << kDomain << " (" << kDomain.size() << " bytes)" << std::endl;
+        std::cout << "  action: " << (int)action << std::endl;
+        std::cout << "  timestamp: " << timestamp << std::endl;
+        std::cout << "  expiry: " << expiry_be << std::endl;
+        std::cout << "  event_index: " << event_index_be << std::endl;
+        std::cout << "  amount: " << amt << std::endl;
+        std::cout << "  recipient_b58: " << recipient_b58 << std::endl;
+        std::cout << "  contract_id: \"" << contract_id << "\" (" << contract_id.size() << " bytes)" << std::endl;
+        std::cout << "  tx_id_hex: " << tx_id_hex << " (" << tx_id.size() << " bytes)" << std::endl;
+        std::cout << "  target_program: " << ZERA_BRIDGE_TOKEN_V1_PROGRAM_ID << " (" << program_id.size() << " bytes)" << std::endl;
+        std::cout << "  usd_price_nano: " << usd_price_nano << std::endl;
+        std::cout << "  liquidity_usd_nano: " << liquidity_usd_nano << std::endl;
+        std::cout << "  tier: " << (int)tier << std::endl;
+        std::cout << "  PAYLOAD size: " << payload.size() << " bytes" << std::endl;
+        std::cout << "  PREIMAGE size: " << preimage.size() << " bytes" << std::endl;
+        std::cout << "  PREIMAGE hex: ";
+        for(auto b : preimage) printf("%02x", b);
+        std::cout << std::endl;
+        auto result = sha2_256_hash(preimage);
+        std::cout << "  HASH: ";
+        for(auto b : result) printf("%02x", b);
+        std::cout << std::endl;
+        std::cout << "============================================" << std::endl;
+
+        return result;
     }
 
     static std::vector<uint8_t> build_wrapped_zera_to_solana_hash(

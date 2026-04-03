@@ -6,9 +6,12 @@
 #include "events.h"
 #include "const.h"
 #include "db_base.h"
+#include "subscription_health.h"
 
 grpc::Status APIImpl::SmartContractEvents(grpc::ServerContext *context, const zera_api::SmartContractEventsResponse *request, google::protobuf::Empty *response)
 {
+    SubscriptionHealth::instance().record_zera_event();
+
     zera_api::SmartContractEventsResponse *request_copy = new zera_api::SmartContractEventsResponse();
     request_copy->CopyFrom(*request);
 
@@ -35,12 +38,27 @@ void APIImpl::ProcessSmartContractEvents(const zera_api::SmartContractEventsResp
 
 grpc::Status GuardianImpl::GetPayload(grpc::ServerContext *context, const zera_guardian::PayloadRequest *request, zera_guardian::PayloadResponse *response)
 {
-    // std::string payload_hash = request->payload_id();
-    // zera_guardian::PayloadResponse *response = new zera_guardian::PayloadResponse();
-    // ThreadPool::enqueueTask([request, response](){ 
-    //     GuardianImpl::GetPayload(request, response);
-    //     delete response;
-    // });
+    std::string payload_hash = request->payload_id();
+
+    std::string payload_string;
+
+    if(!db_payloads::get_single(payload_hash, payload_string))
+    {
+        return grpc::Status(grpc::StatusCode::NOT_FOUND, "Payload not found");
+    }
+
+    zera_guardian::SolanaPayload solana_payload;
+
+    if(solana_payload.ParseFromString(payload_string)){
+        response->mutable_solana_payload()->CopyFrom(solana_payload);
+    }
+    else{
+        zera_guardian::ZeraPayload zera_payload;
+        if(zera_payload.ParseFromString(payload_string)){
+            response->mutable_zera_payload()->CopyFrom(zera_payload);
+        }
+    }
+
     return grpc::Status::OK;
 
 }

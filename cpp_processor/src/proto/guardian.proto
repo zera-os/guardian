@@ -13,10 +13,21 @@ service GuardianService{
     rpc AuthenticateGuardian(GuardianPayloadRequest) returns (GuardianPayloadResponse);
     // Phase 1 of two-phase price consensus: collect prices without signing
     rpc GetPriceData(PriceDataRequest) returns (PriceDataResponse);
+    rpc GetMintInfo(GetMintInfoRequest) returns (GetMintInfoResponse);
 }
 enum NETWORK_TYPE{
     ZERA = 0;
     SOLANA = 1;
+}
+message GetMintInfoRequest{
+    repeated string contract_ids = 1;
+}
+message GetMintInfoResponse{
+    repeated MintInfo mint_infos = 1;
+}
+message MintInfo{
+    string contract_id = 1;
+    string mint_address = 2;
 }
 message CreateSolanaContract{
     string zera_contract_id = 1;

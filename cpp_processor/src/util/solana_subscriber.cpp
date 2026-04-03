@@ -127,13 +127,14 @@ namespace
             }
             else
             {
+                // Lock_SOL now converts to wSOL and provides mint + vault_ata
                 LockEvent evt{
                     j.at("version").get<std::string>(),
                     j.at("payer").get<std::string>(),
-                    j.at("vault").get<std::string>(),
+                    j.at("vault_ata").get<std::string>(),
                     to_u64(j.at("amount")),
                     j.at("zera_address").get<std::string>(),
-                    SOL_MINT_ID,
+                    j.at("mint").get<std::string>(),
                     slot,
                     signature,
                     "N/A",
@@ -242,14 +243,14 @@ namespace
             keys.push_back("solana_mint_id");
             values.push_back(mint_id);
         }
-        else if (db_contracts::exist(mint_id))
+        else if (db_contracts::exist(mint_id) || mint_id == SOL_MINT_ID || mint_id == USDC_MINT_ID || mint_id == WRAPPED_SOL_MINT_ID)
         {
             std::cout << "MINT SOLANA" << std::endl;
             keys.push_back("EVENT");
             values.push_back("MINT_NATIVE_SOLANA_TO_ZERA");
         }
         else
-        {
+        {   
             std::cout << "CREATE WRAPPED SOLANA" << std::endl;
             keys.push_back("EVENT");
             values.push_back("CREATE_WRAPPED_SOLANA_TO_ZERA");

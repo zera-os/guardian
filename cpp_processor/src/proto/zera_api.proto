@@ -214,7 +214,7 @@ message SmartContractEventsResponse{
     uint64 gas_approved = 4; //
     string storage_fee = 5; //
     zera_txn.PublicKey caller = 6; //
-    bytes event_data = 7; //
+    repeated string event_data = 7; //
     string function = 8; //
     uint64 block_height = 9; //
     google.protobuf.Timestamp timestamp = 10; // block timestamp

@@ -43,6 +43,34 @@ namespace
             --b;
         return s.substr(a, b - a);
     }
+    void ExtractVectorKeyValues(const std::vector<std::string> &text,
+                             std::vector<std::string> &keys,
+                             std::vector<std::string> &values)
+    {
+        keys.clear();
+        values.clear();
+
+        for (const std::string &item : text)
+        {
+            size_t colon = item.find(':');
+
+            if (colon == std::string::npos)
+            {
+                if (!item.empty())
+                {
+                    keys.push_back("event");
+                    values.push_back(item);
+                }
+            }
+            else
+            {
+                std::string key = trim(item.substr(0, colon));
+                std::string val = trim(item.substr(colon + 1));
+                keys.push_back(key);
+                values.push_back(val);
+            }
+        }
+    }
 
     void ExtractResKeyValues(const std::string &text,
                              std::vector<std::string> &keys,
@@ -90,20 +118,20 @@ namespace
     {
         // Lock mutex to prevent race conditions with process_guardian_update_zera
         std::lock_guard<std::mutex> lock(guardian_update_mutex);
-        
+
         zera_guardian::GuardianUpdateState guardian_update_state;
         std::string key;
 
-        for(int i = 0; i < keys.size(); i++)
+        for (int i = 0; i < keys.size(); i++)
         {
-            if(keys[i] == "guardian_keys")
+            if (keys[i] == "guardian_keys")
             {
                 guardian_update_state.set_guardian_keys(values[i]);
             }
-            else if(keys[i] == "threshold")
+            else if (keys[i] == "threshold")
             {
-                //validate threshold is a number
-                if(!std::all_of(values[i].begin(), values[i].end(), ::isdigit))
+                // validate threshold is a number
+                if (!std::all_of(values[i].begin(), values[i].end(), ::isdigit))
                 {
                     std::cout << "Threshold is not a number" << std::endl;
                     return;
@@ -111,7 +139,7 @@ namespace
                 uint32_t threshold = std::stoi(values[i]);
                 guardian_update_state.set_threshold(threshold);
             }
-            else if(keys[i] == "timestamp")
+            else if (keys[i] == "timestamp")
             {
                 key = values[i];
             }
@@ -119,9 +147,9 @@ namespace
         }
 
         std::string guardian_state;
-        if(db_guardian_update::get_single(key, guardian_state))
+        if (db_guardian_update::get_single(key, guardian_state))
         {
-            update_guardian_keys(keys, values, txn_hash, timestamp);
+            events::update_guardian_keys(keys, values, txn_hash, timestamp);
         }
         else
         {
@@ -135,13 +163,13 @@ namespace
     {
         // Lock mutex to prevent race conditions with process_guardian_update_solana
         std::lock_guard<std::mutex> lock(guardian_update_mutex);
-        
+
         std::string key;
 
-        for(int i = 0; i < keys.size(); i++)
+        for (int i = 0; i < keys.size(); i++)
         {
 
-            if(keys[i] == "timestamp")
+            if (keys[i] == "timestamp")
             {
                 key = values[i];
             }
@@ -150,7 +178,7 @@ namespace
 
         zera_guardian::GuardianUpdateState guardian_update_state;
         std::string guardian_state;
-        if(db_guardian_update::get_single(key, guardian_state))
+        if (db_guardian_update::get_single(key, guardian_state))
         {
             guardian_update_state.ParseFromString(guardian_state);
             std::vector<std::string> guardian_keys;
@@ -163,7 +191,7 @@ namespace
             guardian_values.push_back(std::to_string(guardian_update_state.threshold()));
             guardian_values.push_back(key);
 
-            update_guardian_keys(guardian_keys, guardian_values, guardian_update_state.txn_hash(), guardian_update_state.timestamp());
+            events::update_guardian_keys(guardian_keys, guardian_values, guardian_update_state.txn_hash(), guardian_update_state.timestamp());
 
             db_guardian_update::remove_single(key);
         }
@@ -171,19 +199,17 @@ namespace
         {
             db_guardian_update::store_single(key, guardian_update_state.SerializeAsString());
         }
-
-        
     }
 }
 
 void events::process_zera_events(const zera_api::SmartContractEventsResponse *request)
 {
 
-    std::string event_data = request->event_data();
+    std::vector<std::string> event_data(request->event_data().begin(), request->event_data().end());
     std::vector<std::string> keys;
     std::vector<std::string> values;
 
-    ExtractResKeyValues(event_data, keys, values);
+    ExtractVectorKeyValues(event_data, keys, values);
 
     if (keys.size() == 0 || values.size() == 0)
     {
@@ -236,7 +262,7 @@ void events::process_zera_events(const zera_api::SmartContractEventsResponse *re
     {
         std::cout << "Updating guardian keys" << std::endl;
         process_guardian_update_solana(keys, values, txn_hash, request->timestamp().seconds());
-        //update_guardian_keys(keys, values, txn_hash, request->timestamp().seconds());
+        // update_guardian_keys(keys, values, txn_hash, request->timestamp().seconds());
     }
     else if (event_type == EventType::GUARDIAN_STATE_UPDATED)
     {
@@ -391,7 +417,7 @@ void events::send_native_zera_to_solana(const std::vector<std::string> &keys, co
 
     std::string contract_data;
 
-    if (!db_contracts::get_single(contract_id, contract_data))
+    if (!db_contracts::get_single(contract_id, contract_data) && contract_id != "$ZRA+0000")
     {
         std::cout << "Contract not found, creating new contract" << std::endl;
         db_contracts::store_single(contract_id, "1");
@@ -417,7 +443,7 @@ void events::create_wrapped_zera_to_solana(const std::string contract_id, const 
 
     GrpcClient::TokenPriceRequest(contract_id, usd_amount, liquidity_usd);
 
-    if(usd_amount == 0 || contract_id != "$ZRA+0000")
+    if (usd_amount == 0 && contract_id != "$ZRA+0000")
     {
         std::cout << "Failed to get USD price for contract id: " << contract_id << ", send refund" << std::endl;
         std::vector<std::string> keys;
@@ -438,7 +464,7 @@ void events::create_wrapped_zera_to_solana(const std::string contract_id, const 
     liquidity_usd = 10000000000000000;
     // Calculate tier based on liquidity
     uint8_t tier = 1;
-    
+
     // Create PriceData for guardian consensus
     zera_guardian::PriceData price_data;
     price_data.set_usd_price(usd_amount);
@@ -446,7 +472,7 @@ void events::create_wrapped_zera_to_solana(const std::string contract_id, const 
     // For Zera validator prices, we use current timestamp as block_id since there's no Jupiter block
     price_data.set_jupiter_block_id(timestamp);
     price_data.set_jupiter_timestamp(timestamp);
-    
+
     zera_guardian::SolanaContractPayload contract_payload;
 
     std::string uri = "";
@@ -476,6 +502,10 @@ void events::create_wrapped_zera_to_solana(const std::string contract_id, const 
 
         return;
     }
+
+    std::string wrapped_mint = Hashing::derive_wrapped_mint(contract_id);
+    db_mint_info::store_single(contract_id, wrapped_mint);
+    
     contract_payload.set_uri(uri);
 
     size_t decimals_size = contract.coin_denomination().amount().size() - 1;
@@ -539,7 +569,7 @@ void events::mint_native_zera_to_solana(const std::string contract_id, const std
 
     GrpcClient::TokenPriceRequest(contract_id, usd_amount, liquidity_usd);
 
-    if(usd_amount == 0 || contract_id != "$ZRA+0000")
+    if (usd_amount == 0 && contract_id != "$ZRA+0000")
     {
         std::cout << "Failed to get USD price for contract id: " << contract_id << ", send refund" << std::endl;
         std::vector<std::string> keys;
@@ -555,7 +585,6 @@ void events::mint_native_zera_to_solana(const std::string contract_id, const std
 
         return;
     }
-
 
     // Hardcode usd amount for native zera tokens for now
     liquidity_usd = 10000000000000000;
@@ -623,27 +652,31 @@ void events::release_native_solana_to_solana(const std::vector<std::string> &key
     std::string used_mint_id = mint_id;
     if (used_mint_id == SOL_MINT_ID)
     {
-        used_mint_id = WRAPPED_SOL_MINT_ID;
+        mint_id = WRAPPED_SOL_MINT_ID;
     }
     zera_guardian::PriceData price_data;
     zera_guardian::SolanaReleasePayload release_payload;
 
-    if(!metadata::get_usd_price_from_jupiter(mint_id, price_data))
+    std::string price_data_string;
+    if (!db_token_prices::get_single(PRICE_DATA_KEY + mint_id, price_data_string) || !price_data.ParseFromString(price_data_string))
     {
-        release_payload.set_usd_amount(0);
-        release_payload.set_liquidity_usd(0);
-        release_payload.set_tier(2);
+        price_data.set_usd_price(1000000000);
+        price_data.set_liquidity(10000000 * USD_MULTIPLIER);
+        price_data.set_jupiter_timestamp(0);
+        release_payload.set_usd_amount(1000000000);
+        release_payload.set_liquidity_usd(10000000 * USD_MULTIPLIER);
+        release_payload.set_tier(1);
     }
     else
     {
         release_payload.set_usd_amount(price_data.usd_price());
         release_payload.set_liquidity_usd(price_data.liquidity());
-        
-        if(price_data.liquidity() < minimum_liquidity)
+
+        if (price_data.liquidity() < minimum_liquidity)
         {
             release_payload.set_tier(0);
         }
-        else 
+        else
         {
             release_payload.set_tier(1);
         }
@@ -680,15 +713,9 @@ void events::release_native_solana_to_solana(const std::vector<std::string> &key
     release_payload.set_txn_hash(txn_hash);
 
     std::vector<uint8_t> hash;
-    if (mint_id != SOL_MINT_ID)
-    {
-        hash = Hashing::build_release_spl_hash(amt, release_payload.solana_wallet_address(), txn_hash, mint_id, timestamp, price_data.usd_price(), price_data.liquidity(), release_payload.tier());
-    }
-    else
-    {
-        hash = Hashing::build_release_hash(amt, release_payload.solana_wallet_address(), txn_hash, timestamp, price_data.usd_price());
-    }
 
+    hash = Hashing::build_release_spl_hash(amt, release_payload.solana_wallet_address(), txn_hash, mint_id, timestamp, price_data.usd_price(), price_data.liquidity(), release_payload.tier());
+    
     auto hash_hex = to_hex(hash);
 
     std::cout << "Release hash hex: " << hash_hex << std::endl;
