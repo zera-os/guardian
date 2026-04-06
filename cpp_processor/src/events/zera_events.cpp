@@ -478,7 +478,7 @@ void events::create_wrapped_zera_to_solana(const std::string contract_id, const 
     std::string uri = "";
     for (auto kvp : contract.custom_parameters())
     {
-        if (kvp.key() == "uri")
+        if (kvp.key() == "uri-bridge")
         {
             uri = kvp.value();
             contract_payload.set_uri(kvp.value());
