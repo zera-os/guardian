@@ -99,13 +99,21 @@ void events::create_wrapped_solana_to_zera(const std::vector<std::string> &keys,
     
     if (solana_mint_id != SOL_MINT_ID)
     {
-        if (metadata::metadata_program(solana_mint_id, metadata_program))
+        if (metadata::metadata_program(solana_mint_id, metadata_program) != 0
+            || metadata_program.symbol.empty()
+            || metadata_program.name.empty()
+            || metadata_program.decimals.empty())
         {
-            //get first 5 character of mint id
+            std::cout << "Metadata incomplete for " << solana_mint_id << ", using fallback" << std::endl;
             std::string mint_id_prefix = solana_mint_id.substr(0, 5);
             metadata_program.symbol = mint_id_prefix;
             metadata_program.name = solana_mint_id;
-            metadata_program.decimals = "1000000000";
+            
+            if (metadata_program.decimals.empty())
+            {
+                metadata_program.decimals = "1000000000";
+            }
+
             metadata_program.uri = "";
             metadata_program.update_authority = "";
         }

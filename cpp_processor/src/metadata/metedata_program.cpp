@@ -153,42 +153,47 @@ int metadata::metadata_program(const std::string &mint_base58, MetadataProgram &
     // Check if DAS API returned valid data
     if (!das_resp.contains("error") && das_resp.contains("result") && das_resp["result"].contains("content"))
     {
-        
-        // Extract metadata from DAS response
         auto content = das_resp["result"]["content"];
         auto metadata_obj = content["metadata"];
         
-        metadata_program.name = sanitize_string(metadata_obj.value("name", ""));
-        metadata_program.symbol = sanitize_string(metadata_obj.value("symbol", ""));
-        
-        if (content.contains("json_uri"))
+        std::string das_name = sanitize_string(metadata_obj.value("name", ""));
+        std::string das_symbol = sanitize_string(metadata_obj.value("symbol", ""));
+
+        if (das_name.empty() || das_symbol.empty())
         {
-            metadata_program.uri = sanitize_string(content["json_uri"].get<std::string>());
+            std::cout << "DAS returned empty name/symbol for " << mint_base58 << ", treating as failure\n";
         }
-        
-        // Get update authority if available
-        if (das_resp["result"].contains("authorities"))
+        else
         {
-            auto authorities = das_resp["result"]["authorities"];
-            if (authorities.is_array() && !authorities.empty())
+            metadata_program.name = das_name;
+            metadata_program.symbol = das_symbol;
+
+            if (content.contains("json_uri"))
             {
-                metadata_program.update_authority = authorities[0].value("address", "");
+                metadata_program.uri = sanitize_string(content["json_uri"].get<std::string>());
             }
+
+            if (das_resp["result"].contains("authorities"))
+            {
+                auto authorities = das_resp["result"]["authorities"];
+                if (authorities.is_array() && !authorities.empty())
+                {
+                    metadata_program.update_authority = authorities[0].value("address", "");
+                }
+            }
+
+            json mint_req = {
+                {"jsonrpc", "2.0"},
+                {"id", 2},
+                {"method", "getAccountInfo"},
+                {"params", {mint_base58, {{"encoding", "jsonParsed"}}}}
+            };
+            json mint_resp = rpc_post(rpc, mint_req);
+            int decimals = mint_resp["result"]["value"]["data"]["parsed"]["info"]["decimals"].get<int>();
+            metadata_program.decimals = std::string("1") + std::string(decimals, '0');
+
+            return 0;
         }
-        
-        // Get decimals from mint info
-        json mint_req = {
-            {"jsonrpc", "2.0"},
-            {"id", 2},
-            {"method", "getAccountInfo"},
-            {"params", {mint_base58, {{"encoding", "jsonParsed"}}}}
-        };
-        json mint_resp = rpc_post(rpc, mint_req);
-        int decimals = mint_resp["result"]["value"]["data"]["parsed"]["info"]["decimals"].get<int>();
-        metadata_program.decimals = std::string("1") + std::string(decimals, '0');
-        
-        
-        return 0;
     }
     
     // Fallback: DAS API didn't work, try PDA derivation
