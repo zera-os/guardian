@@ -13,6 +13,8 @@
 #include "grpc_client.h"
 #include "zera_api.pb.h"
 
+extern "C" bool check_is_token_2022(const char* http_url, const char* mint_address);
+
 namespace
 {
     // Mutex to synchronize guardian update processing from both Solana and Zera chains
@@ -712,9 +714,35 @@ void events::release_native_solana_to_solana(const std::vector<std::string> &key
     release_payload.set_solana_mint_address(mint_id);
     release_payload.set_txn_hash(txn_hash);
 
+    // Check if this mint is a Token-2022 token
+    bool is_2022 = false;
+    std::string contract_data;
+    if (db_contracts::get_single(used_mint_id, contract_data) && contract_data == "2022")
+    {
+        is_2022 = true;
+    }
+    else
+    {
+        const char *rpc_url = std::getenv("RPC_URL");
+        if (!rpc_url || std::strlen(rpc_url) == 0)
+            rpc_url = std::getenv("HTTP_URL");
+        if (rpc_url && std::strlen(rpc_url) > 0)
+        {
+            is_2022 = check_is_token_2022(rpc_url, used_mint_id.c_str());
+            if (is_2022)
+            {
+                db_contracts::store_single(used_mint_id, "2022");
+            }
+        }
+    }
+    if (is_2022)
+    {
+        std::cout << "Token-2022 release for mint: " << mint_id << std::endl;
+    }
+
     std::vector<uint8_t> hash;
 
-    hash = Hashing::build_release_spl_hash(amt, release_payload.solana_wallet_address(), txn_hash, mint_id, timestamp, price_data.usd_price(), price_data.liquidity(), release_payload.tier());
+    hash = Hashing::build_release_spl_hash(amt, release_payload.solana_wallet_address(), txn_hash, mint_id, timestamp, price_data.usd_price(), price_data.liquidity(), release_payload.tier(), is_2022);
     
     auto hash_hex = to_hex(hash);
 

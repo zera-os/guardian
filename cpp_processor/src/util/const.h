@@ -16,6 +16,7 @@ inline const std::string ZERA_BRIDGE_CORE_PROGRAM_ID = "zera3giq7oM9QJaD6mY1ajGm
 
 inline const std::string PRICE_DATA_KEY = "price_data";
 inline const std::string SOLANA_BRIDGE_TOKEN = "SOLANA_BRIDGE_TOKEN";
+inline const std::string SOLANA_BRIDGE_TOKEN_2022 = "SOLANA_BRIDGE_TOKEN_2022";
 inline const std::string SOLANA_BRIDGE_GOV = "SOLANA_BRIDGE_GOV";
 inline const std::string ZERA_SMART_CONTRACT_NAME = "zera_bridge_proxy";
 inline const std::string ALL_GUARDIAN_AUTH_KEY = "all_guardian_auth";

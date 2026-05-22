@@ -698,11 +698,12 @@ namespace Hashing
         const uint64_t timestamp,
         const uint64_t usd_price_nano,
         const uint64_t liquidity_usd_nano,
-        const uint8_t tier
+        const uint8_t tier,
+        bool is_token_2022 = false
     ) {
         const uint8_t version = 1;
         const std::string& kDomain = SOLANA_BRIDGE_TOKEN;
-        const uint8_t action = 1; // release SPL
+        const uint8_t action = is_token_2022 ? 5 : 1; // ACTION_RELEASE_2022=5, ACTION_RELEASE_SPL=1
 
         const uint64_t ts_be = timestamp;
         const uint64_t expiry_be = 0;

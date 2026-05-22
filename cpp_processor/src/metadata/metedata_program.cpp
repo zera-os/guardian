@@ -196,8 +196,52 @@ int metadata::metadata_program(const std::string &mint_base58, MetadataProgram &
         }
     }
     
-    // Fallback: DAS API didn't work, try PDA derivation
-    std::cout << "DAS API didn't work, trying PDA derivation...\n";
+    // Fallback 2: Try Token-2022 metadata extension
+    std::cout << "Trying Token-2022 metadata extension...\n";
+    try
+    {
+        json ext_req = {
+            {"jsonrpc", "2.0"},
+            {"id", 2},
+            {"method", "getAccountInfo"},
+            {"params", {mint_base58, {{"encoding", "jsonParsed"}}}}
+        };
+        json ext_resp = rpc_post(rpc, ext_req);
+        auto &info = ext_resp["result"]["value"]["data"]["parsed"]["info"];
+        int decimals = info["decimals"].get<int>();
+
+        if (info.contains("extensions") && info["extensions"].is_array())
+        {
+            for (auto &ext : info["extensions"])
+            {
+                if (ext.value("extension", "") == "tokenMetadata")
+                {
+                    auto &state = ext["state"];
+                    std::string ext_name = sanitize_string(state.value("name", ""));
+                    std::string ext_symbol = sanitize_string(state.value("symbol", ""));
+
+                    if (!ext_name.empty() && !ext_symbol.empty())
+                    {
+                        std::cout << "✓ Found Token-2022 metadata: " << ext_symbol << " / " << ext_name << "\n";
+                        metadata_program.name = ext_name;
+                        metadata_program.symbol = ext_symbol;
+                        metadata_program.uri = sanitize_string(state.value("uri", ""));
+                        metadata_program.update_authority = state.value("updateAuthority", "");
+                        metadata_program.decimals = std::string("1") + std::string(decimals, '0');
+                        return 0;
+                    }
+                }
+            }
+        }
+        std::cout << "No Token-2022 metadata extension found\n";
+    }
+    catch (const std::exception &e)
+    {
+        std::cout << "Token-2022 metadata check failed: " << e.what() << "\n";
+    }
+
+    // Fallback 3: Try Metaplex PDA derivation
+    std::cout << "Trying PDA derivation...\n";
     
     try
     {

@@ -17,6 +17,7 @@ struct LockEvent {
     std::string solana_sender;
     bool is_wrapped = false;
     bool is_register = false;
+    bool is_token_2022 = false;
     
     
     // Check if event is valid (not empty)

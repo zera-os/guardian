@@ -4,6 +4,7 @@ pub mod backfill;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_uint};
@@ -12,18 +13,14 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crossbeam_channel::RecvTimeoutError;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
-use solana_client::pubsub_client::PubsubClient;
 use solana_client::rpc_client::{RpcClient, GetConfirmedSignaturesForAddress2Config};
-use solana_client::rpc_config::{
-    RpcTransactionLogsFilter,
-    RpcTransactionLogsConfig,
-    RpcTransactionConfig,
-};
+use solana_client::rpc_config::RpcTransactionConfig;
 use solana_sdk::{commitment_config::CommitmentConfig, hash::hashv, pubkey::Pubkey, system_program};
 use solana_transaction_status::{UiTransactionEncoding, option_serializer::OptionSerializer};
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message as WsMessage, WebSocket};
 
 type LogCallback = extern "C" fn(signature: *const c_char, slot: u64, logs_json: *const c_char);
 
@@ -201,6 +198,59 @@ fn replay_signatures(
     count
 }
 
+const PING_INTERVAL_SECS: u64 = 30;
+const WS_READ_TIMEOUT_SECS: u64 = 5;
+
+fn set_ws_read_timeout(ws: &WebSocket<MaybeTlsStream<TcpStream>>, timeout: Option<Duration>) {
+    match ws.get_ref() {
+        MaybeTlsStream::Plain(tcp) => { let _ = tcp.set_read_timeout(timeout); }
+        MaybeTlsStream::Rustls(tls) => { let _ = tls.get_ref().set_read_timeout(timeout); }
+        _ => {}
+    }
+}
+
+fn subscribe_logs(
+    ws_url: &str,
+    program: &Pubkey,
+) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, Box<dyn std::error::Error>> {
+    let (mut ws, _) = tungstenite::connect(ws_url)?;
+
+    set_ws_read_timeout(&ws, Some(Duration::from_secs(10)));
+
+    let subscribe = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "logsSubscribe",
+        "params": [
+            {"mentions": [program.to_string()]},
+            {"commitment": "finalized"}
+        ]
+    });
+    ws.send(WsMessage::Text(subscribe.to_string()))?;
+
+    loop {
+        match ws.read() {
+            Ok(WsMessage::Text(text)) => {
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                if v.get("result").is_some() && v.get("id").is_some() {
+                    let sub_id = v["result"].as_u64().unwrap_or(0);
+                    println!("[SolSub] Subscription confirmed (sub_id={})", sub_id);
+                    break;
+                }
+                if v.get("error").is_some() {
+                    return Err(format!("Subscribe error: {}", v["error"]).into());
+                }
+            }
+            Ok(WsMessage::Close(_)) => return Err("Connection closed during subscribe".into()),
+            Err(e) => return Err(format!("Error waiting for subscribe confirmation: {e}").into()),
+            _ => {}
+        }
+    }
+
+    set_ws_read_timeout(&ws, Some(Duration::from_secs(WS_READ_TIMEOUT_SECS)));
+    Ok(ws)
+}
+
 static RUNNERS: Lazy<Mutex<HashMap<u32, Runner>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static NEXT_ID: Lazy<Mutex<u32>> = Lazy::new(|| Mutex::new(1));
 
@@ -244,17 +294,14 @@ pub extern "C" fn start_solana_logs_subscription(ws_url: *const c_char, program_
         let mut last_state = load_state(&state_path);
         let mut since_flush = 0u32;
 
-        let filter = RpcTransactionLogsFilter::Mentions(vec![program.to_string()]);
-        let cfg = RpcTransactionLogsConfig { commitment: Some(CommitmentConfig::finalized()) };
-        
         let mut backoff_ms: u64 = 500;
         let backoff_max: u64 = 30_000;
 
         let max_idle_secs: u64 = std::env::var("SOLANA_SUB_MAX_IDLE_SECS")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or(1800); // 30 minutes default
-        let heartbeat_interval_secs: u64 = 300; // log every 5 minutes
+            .unwrap_or(1800);
+        let heartbeat_interval_secs: u64 = 300;
 
         let mut reconnect_count: u64 = 0;
 
@@ -266,22 +313,25 @@ pub extern "C" fn start_solana_logs_subscription(ws_url: *const c_char, program_
             reconnect_count += 1;
             println!("[SolSub] Connecting to WebSocket... (attempt #{})", reconnect_count);
 
-            match PubsubClient::logs_subscribe(&ws, filter.clone(), cfg.clone()) {
-                Ok((mut _client, receiver)) => {
+            match subscribe_logs(&ws, &program) {
+                Ok(mut ws_conn) => {
                     backoff_ms = 500;
                     let subscribe_time = std::time::Instant::now();
                     let mut last_event_time = std::time::Instant::now();
                     let mut last_heartbeat = std::time::Instant::now();
+                    let mut last_ping = std::time::Instant::now();
                     let mut event_count: u64 = 0;
 
-                    println!("[SolSub] ✅ Subscribed successfully (max_idle={}s)", max_idle_secs);
+                    println!(
+                        "[SolSub] ✅ Subscribed with keep-alive (ping={}s, max_idle={}s)",
+                        PING_INTERVAL_SECS, max_idle_secs
+                    );
 
                     loop {
                         if stop_clone.load(Ordering::Relaxed) {
                             break;
                         }
 
-                        // Heartbeat log
                         if last_heartbeat.elapsed() >= Duration::from_secs(heartbeat_interval_secs) {
                             let idle_secs = last_event_time.elapsed().as_secs();
                             let uptime_secs = subscribe_time.elapsed().as_secs();
@@ -293,7 +343,6 @@ pub extern "C" fn start_solana_logs_subscription(ws_url: *const c_char, program_
                             last_heartbeat = std::time::Instant::now();
                         }
 
-                        // Force reconnect if idle too long
                         if max_idle_secs > 0 && last_event_time.elapsed() >= Duration::from_secs(max_idle_secs) {
                             eprintln!(
                                 "[SolSub] ⚠️ No events for {}s, forcing reconnect",
@@ -302,29 +351,73 @@ pub extern "C" fn start_solana_logs_subscription(ws_url: *const c_char, program_
                             break;
                         }
 
-                        match receiver.recv_timeout(Duration::from_millis(250)) {
-                            Ok(msg) => {
+                        // Send keep-alive ping
+                        if last_ping.elapsed() >= Duration::from_secs(PING_INTERVAL_SECS) {
+                            match ws_conn.send(WsMessage::Ping(vec![])) {
+                                Ok(_) => {
+                                    last_ping = std::time::Instant::now();
+                                }
+                                Err(e) => {
+                                    eprintln!("[SolSub] ❌ Ping failed: {e}");
+                                    break;
+                                }
+                            }
+                        }
+
+                        match ws_conn.read() {
+                            Ok(WsMessage::Text(text)) => {
+                                let v: serde_json::Value = match serde_json::from_str(&text) {
+                                    Ok(v) => v,
+                                    Err(_) => continue,
+                                };
+
+                                if v.get("method").and_then(|m| m.as_str()) != Some("logsNotification") {
+                                    continue;
+                                }
+
+                                let result = &v["params"]["result"];
+                                let slot = result["context"]["slot"].as_u64().unwrap_or(0);
+                                let signature = result["value"]["signature"]
+                                    .as_str().unwrap_or("").to_string();
+                                let logs: Vec<String> = result["value"]["logs"]
+                                    .as_array()
+                                    .map(|arr| arr.iter().filter_map(|l| l.as_str().map(String::from)).collect())
+                                    .unwrap_or_default();
+
+                                if signature.is_empty() { continue; }
+
                                 event_count += 1;
                                 last_event_time = std::time::Instant::now();
 
-                                let sig_c = CString::new(msg.value.signature.clone()).unwrap_or_else(|_| CString::new("").unwrap());
-                                let logs_json = serde_json::to_string(&msg.value.logs).unwrap_or_else(|_| "[]".to_string());
+                                let sig_c = CString::new(signature.clone()).unwrap_or_else(|_| CString::new("").unwrap());
+                                let logs_json = serde_json::to_string(&logs).unwrap_or_else(|_| "[]".to_string());
                                 let logs_c = CString::new(logs_json).unwrap_or_else(|_| CString::new("[]").unwrap());
-                                cb(sig_c.as_ptr(), msg.context.slot, logs_c.as_ptr());
+                                cb(sig_c.as_ptr(), slot, logs_c.as_ptr());
 
-                                last_state.last_signature = Some(msg.value.signature);
-                                last_state.last_slot = msg.context.slot;
+                                last_state.last_signature = Some(signature);
+                                last_state.last_slot = slot;
                                 since_flush += 1;
                                 if since_flush >= 10 {
                                     save_state(&state_path, &last_state);
                                     since_flush = 0;
                                 }
                             }
-                            Err(RecvTimeoutError::Timeout) => continue,
-                            Err(err) => {
-                                eprintln!("[SolSub] ❌ Subscription disconnected: {err}");
+                            Ok(WsMessage::Pong(_)) => {}
+                            Ok(WsMessage::Close(_)) => {
+                                eprintln!("[SolSub] ❌ Server sent close frame");
                                 break;
                             }
+                            Err(tungstenite::Error::Io(ref e))
+                                if e.kind() == std::io::ErrorKind::WouldBlock
+                                    || e.kind() == std::io::ErrorKind::TimedOut =>
+                            {
+                                continue;
+                            }
+                            Err(e) => {
+                                eprintln!("[SolSub] ❌ Subscription disconnected: {e}");
+                                break;
+                            }
+                            _ => {}
                         }
                     }
 
@@ -460,6 +553,48 @@ pub extern "C" fn check_solana_account_is_eoa(
                 // On error, return false to be safe - better to reject than risk fund loss
                 false
             }
+        }
+    }
+}
+
+/// Check if a Solana mint is a Token-2022 token.
+/// Token-2022 mints are owned by TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb
+/// Regular SPL mints are owned by TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
+#[no_mangle]
+pub extern "C" fn check_is_token_2022(
+    http_url: *const c_char,
+    mint_address: *const c_char,
+) -> bool {
+    if http_url.is_null() || mint_address.is_null() {
+        return false;
+    }
+
+    let url = unsafe { CStr::from_ptr(http_url) }.to_string_lossy().to_string();
+    let mint_str = unsafe { CStr::from_ptr(mint_address) }.to_string_lossy().to_string();
+
+    let pubkey = match mint_str.parse::<Pubkey>() {
+        Ok(pk) => pk,
+        Err(_) => return false,
+    };
+
+    let token_2022_program: Pubkey = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        .parse()
+        .unwrap();
+
+    let client = RpcClient::new_with_commitment(url, CommitmentConfig::confirmed());
+
+    match client.get_account(&pubkey) {
+        Ok(account) => {
+            let is_2022 = account.owner == token_2022_program;
+            println!(
+                "Mint {} owner: {} (is_token_2022={})",
+                mint_str, account.owner, is_2022
+            );
+            is_2022
+        }
+        Err(e) => {
+            eprintln!("check_is_token_2022: RPC error for '{}': {}", mint_str, e);
+            false
         }
     }
 }

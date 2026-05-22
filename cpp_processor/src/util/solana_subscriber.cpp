@@ -22,6 +22,7 @@ namespace
         bool is_spl = false;
         bool is_wrapped = false;
         bool is_register = false;
+        bool is_token_2022 = false;
         // Parse JSON
         nlohmann::json j;
         try
@@ -38,10 +39,11 @@ namespace
             {
                 is_spl = false;
             }
-            else if (j["event"] == "Lock_SPL")
+            else if (j["event"] == "Lock_SPL" || j["event"] == "Lock_2022")
             {
-                std::cout << "Lock_SPL" << std::endl;
+                std::cout << j["event"].get<std::string>() << std::endl;
                 is_spl = true;
+                is_token_2022 = (j["event"] == "Lock_2022");
             }
             else if (j["event"] == "Burn_Wrapped")
             {
@@ -105,7 +107,8 @@ namespace
                     "N/A",
                     j.at("solana_sender").get<std::string>(),
                     false,
-                    false};
+                    false,
+                    is_token_2022};
                 return evt;
             }
             else if (is_register)
@@ -243,18 +246,23 @@ namespace
             keys.push_back("solana_mint_id");
             values.push_back(mint_id);
         }
-        else if (db_contracts::exist(mint_id) || mint_id == SOL_MINT_ID || mint_id == USDC_MINT_ID || mint_id == WRAPPED_SOL_MINT_ID)
+        else if ((db_contracts::exist(mint_id) || mint_id == SOL_MINT_ID || mint_id == USDC_MINT_ID || mint_id == WRAPPED_SOL_MINT_ID) )
         {
             std::cout << "MINT SOLANA" << std::endl;
             keys.push_back("EVENT");
             values.push_back("MINT_NATIVE_SOLANA_TO_ZERA");
+            if (parsed_logs.event.is_token_2022)
+            {
+                db_contracts::store_single(mint_id, "2022");
+            }
         }
         else
         {   
             std::cout << "CREATE WRAPPED SOLANA" << std::endl;
             keys.push_back("EVENT");
             values.push_back("CREATE_WRAPPED_SOLANA_TO_ZERA");
-            db_contracts::store_single(mint_id, "1");
+            std::string token_type = parsed_logs.event.is_token_2022 ? "2022" : "spl";
+            db_contracts::store_single(mint_id, token_type);
         }
 
         if (!parsed_logs.event.is_register)
